@@ -8,9 +8,10 @@
 
 > Đây là bản báo cáo chính thức, hợp nhất kiến trúc, truy vết yêu cầu, kết quả
 > kiểm thử, bằng chứng, runbook và các mục bị chặn. Chỉ tuyên bố PASS theo
-> quan sát có log/capture. Endpoint AWS/TLS pin và một email OTP đã được xác minh
-> trong lần chạy AWS trước đó; EC2 và RDS hiện đang dừng theo kiểm tra read-only.
-> TC02 hai mạng và nhập OTP qua GUI vẫn chưa được kiểm chứng.
+> quan sát có log/capture. Lần kiểm tra AWS read-only mới nhất ngày 28/11 thấy
+> EC2 `running`, RDS `available`, TCP/TLS 9000 reachable; điều này không xác
+> minh ứng dụng/DB login hoặc gameplay. TC02 hai mạng và nhập OTP qua GUI vẫn
+> chưa được kiểm chứng. Không có thay đổi AWS/production DB trong GĐ7.
 
 ## Mục lục
 
@@ -36,7 +37,7 @@ không đồng nghĩa các luồng đã được kiểm chứng bằng GUI hoặ
 |---|---|
 | WinForms Launcher | Có các Form đăng nhập, đăng ký, khôi phục mật khẩu và màn hình chính; cần kiểm thử tương tác trên bản GUI hiện hành. |
 | Tài khoản/OTP | Có TCP commands, kiểm tra đầu vào, lưu hash OTP/email bền vững trong SQL và gửi email qua queue. Login DTO trả lại email đã lưu (integration-tested); nhập mã qua Launcher chưa xác minh. |
-| Phòng/multiplayer | Room commands và event/snapshot TCP/TLS; Unity gửi điều khiển qua UDP có HMAC/sequence. Harness loopback xác nhận 4 racer và snapshot; trận GUI/Internet chưa có bằng chứng. |
+| Phòng/multiplayer | Room commands và event/snapshot TCP/TLS; Unity gửi UDP có session/IP/sequence checks nhưng không mã hóa hoặc có MAC. Harness loopback lịch sử không xác nhận bảo vệ phiên bản wire hiện tại; trận GUI/Internet chưa có bằng chứng. |
 | Solo | Vật lý xe chạy cục bộ trong Unity; build không thay cho kiểm thử chơi thật. |
 | Còn thiếu | UDP broadcast discovery, phục hồi room sau restart, va chạm/loại xe dựa trên mô hình physics authoritative đầy đủ và kiểm thử gameplay qua GUI/Internet. |
 
@@ -45,7 +46,8 @@ không đồng nghĩa các luồng đã được kiểm chứng bằng GUI hoặ
 - Đăng ký/đăng nhập/OTP, khôi phục mật khẩu và hồ sơ dùng TCP tới Server.
 - Tài khoản được xác thực trước khi Launcher/Unity sử dụng token.
 - Người chơi có thể tạo/tham gia phòng; điều khiển liên tục đi qua UDP có
-  sequence/HMAC, còn event/snapshot tin cậy đi qua TCP/TLS.
+  kiểm session/IP/sequence nhưng không có mã hóa/MAC, còn event/snapshot tin
+  cậy đi qua TCP/TLS.
 - Server từ chối input sai định dạng, kiểm soát kích thước frame và giữ thứ tự
   dữ liệu trên từng TCP stream.
 - Kết nối Internet phải dùng TLS, xác minh hostname/SAN, thời hạn và pin
@@ -83,14 +85,14 @@ không đồng nghĩa các luồng đã được kiểm chứng bằng GUI hoặ
 WinForms Launcher ── TCP/TLS :9000 ── DanToPhong.Server ── SQL Server / RDS
         │                                      └── SMTP provider (OTP)
         └── khởi chạy Unity, chuyển endpoint/mode/session token
-Unity Multiplayer ── UDP :9000 ── movement input (HMAC + sequence)
+Unity Multiplayer ── UDP :9000 ── movement input (session/IP + sequence; unencrypted)
 Unity Multiplayer ── TCP/TLS :9000 ── room/auth/chat/events/snapshots
 Unity Solo: vật lý local
 ```
 
 Nhóm tự triển khai kênh client–server hybrid. TCP/TLS và
 protocol JSON riêng chạy trên TCP/TLS cổng 9000; UDP movement chạy trên UDP cổng 9000.
-Stack gồm TCP listener/session, datagram parser/HMAC, JSON DTO/command routing,
+Stack gồm TCP listener/session, datagram parser/session validation, JSON DTO/command routing,
 TLS validation/pinning và client service tương ứng trong WinForms/Unity.
 Không sử dụng transport mạng bên thứ ba trong source hiện hành. TLS
 bật mặc định và fail-closed; cấu hình client ghim SHA-256 leaf thumbprint đồng
@@ -171,10 +173,10 @@ tổng hợp tới smtp4dev, không chứng minh đăng ký/OTP đầu-cuối qu
 
 ### 2.4. Phòng chơi và đồng bộ snapshot
 
-Client tạo/join/start phòng qua TCP/TLS. Sau khi xác thực, racer gọi
-`GAME_UDP_BIND` qua TCP/TLS để nhận session ID, HMAC key và sequence bắt đầu;
-Unity gửi movement datagram UDP 9000 khoảng 20 Hz. Server kiểm HMAC,
-sequence/giới hạn input, mô phỏng kinematics đơn giản và đẩy
+Client tạo/join/start phòng qua TCP/TLS. Sau khi xác thực, racer nhận UDP
+session ID qua response TCP/TLS; Unity gửi movement datagram UDP 9000 khoảng
+20 Hz. Server kiểm session, cùng source IP, sequence/giới hạn input, mô phỏng
+kinematics đơn giản và đẩy
 `GAME_EVENT`/`GAME_SNAPSHOT` theo TCP/TLS. Snapshot có sequence/timestamp;
 client giữ tối đa 8 mẫu và nội suy trạng thái remote. Harness DB-backed xác
 nhận bốn racer UDP đồng thời và state phản ánh trong TCP snapshots; GUI/Internet
@@ -189,7 +191,7 @@ membership trong 120 giây để reconnect/spectate; ngoài trận thì membersh
 
 TLS bật mặc định trên Server/Launcher. Server fail-closed nếu thiếu chứng chỉ
 hợp lệ. Client đọc `host`, `port`, `useTls` và
-`certificateThumbprintSha256` từ file `server.json` không commit. Pin là SHA-256
+`certificateThumbprintSha256` từ file `launcher.json` không commit. Pin là SHA-256
 của leaf certificate; client vẫn kiểm hostname/SAN và validity, chỉ chấp nhận
 `UntrustedRoot` khi pin khớp. TC05 đã kiểm tra cơ chế này trên loopback, không
 phải mạng Internet.
@@ -201,38 +203,45 @@ reset hoặc lỗi I/O, receive loop kết thúc, session/stream/socket được
 giữ racer trong grace period khi phù hợp. Giới hạn đồng thời cấu hình là 128
 client; mỗi racer có command connection và stream gameplay TCP/TLS riêng.
 Primary TCP/TLS connection xử lý lệnh; gameplay mở thêm stream đã xác thực
-để nhận event/snapshot. UDP 9000 chỉ nhận movement input đã HMAC, gắn
-sequence, kiểm giới hạn và rate-limit; key gửi qua TLS, lưu RAM và xóa khi
-session kết thúc. Snapshot có server sequence/timestamp; event có ID thứ tự.
+để nhận event/snapshot. UDP 9000 chỉ nhận movement input đã gắn với session
+TCP/IP, kiểm sequence, bounds và rate-limit; UDP không mã hóa và hiện không
+cung cấp xác thực mật mã độc lập. Snapshot có server sequence/timestamp; event
+có ID thứ tự.
 Unity gửi input mục tiêu 20 Hz, giữ tối đa 8 snapshot rồi loại mẫu cũ nhất khi
 đầy. DB-backed loopback harness đã kiểm bốn racer UDP đồng thời; authenticated
 gameplay tải kéo dài và mạng Internet vẫn chưa được đo.
 
-Launcher giao dịch có timeout tối đa 12 giây; Unity request/gameplay stream
-dùng timeout khoảng 8 giây. TLS handshake phía Server giới hạn khoảng 10 giây,
-idle-read timeout 75 giây. Client heartbeat/PING danh nghĩa 20 giây; login
-limiter theo username/IP cho tối đa 5 lần trong 15 phút rồi khóa 15 phút.
-Các giá trị này được rà từ source; heartbeat/limiter chưa được chứng minh bằng
-test runtime end-to-end.
+Launcher có deadline 10 giây cho toàn bộ command; Unity request/gameplay stream
+dùng timeout 8 giây. TLS handshake và session request-read timeout phía Server
+giới hạn 10 giây. Launcher gửi PING mỗi 2 giây khi có phiên đăng nhập. Login
+limiter khóa tối đa 5 lần theo username/IP trong cửa sổ 5 phút rồi khóa 5 phút;
+server còn giới hạn 16 session đồng thời trên mỗi IP đã chuẩn hóa. Các giá trị
+được rà từ source; chưa xác minh limiter/timeout bằng GUI/live runtime test.
 
 OTP được lưu dưới dạng hash và request chỉ đưa job vào queue bounded 64 phần
-tử; worker gửi SMTP nền, retry lỗi SMTP giới hạn tối đa ba lần. MailKit dùng
-implicit TLS port 465 hoặc STARTTLS port 587. Queue chỉ ở RAM nên process crash
-có thể làm mất job đã nhận; SMTP outage/recovery chưa được kiểm thử.
+tử; mã hết hạn sau 60 giây và worker bỏ qua job đã hết hạn. Worker gửi SMTP
+nền, retry lỗi SMTP giới hạn tối đa ba lần. MailKit dùng implicit TLS port 465
+hoặc STARTTLS port 587. Queue chỉ ở RAM nên process crash có thể làm mất job
+đã nhận; SMTP outage/recovery chưa được kiểm thử.
+
+Coin balance thuộc quyền server: client `CAPNHATXU` bị từ chối, mua xe dùng
+bảng giá theo index ở server và không tin giá do client gửi. Phần thưởng solo
+/ multiplayer chỉ do các luồng hoàn tất đã kiểm tra phía server cấp. Chưa có
+test GUI/live AWS chứng minh các nhánh này; smoke source tests vẫn cần chạy.
 
 ### 2.6. TCP so với UDP và lý do lựa chọn
 
 | Tiêu chí | TCP/TLS (đang dùng) | UDP (movement input) |
 |---|---|---|
 | Tin cậy/thứ tự | Có truyền lại/thứ tự; phù hợp auth, OTP, room, chat, event và snapshot. TLS bảo mật nội dung. | Không đảm bảo giao nhận/thứ tự; sequence loại input cũ, input mất không truyền lại. |
-| Ranh giới/message | Byte stream cần framing 4-byte big-endian + UTF-8 JSON. | Datagram cố định 74 byte, HMAC-SHA-256; giới hạn chính xác, không dùng broadcast discovery. |
-| Độ trễ/bảo mật | Head-of-line blocking có thể trì hoãn snapshot mới sau mất gói; TLS mã hóa. | Phù hợp input liên tục; dữ liệu điều khiển không mã hóa, HMAC chỉ xác thực/toàn vẹn. Key được trao qua TLS. |
+| Ranh giới/message | Byte stream cần framing 4-byte big-endian + UTF-8 JSON. | STATE datagram 28 byte little-endian với session ID và sequence; không dùng broadcast discovery. |
+| Độ trễ/bảo mật | Head-of-line blocking có thể trì hoãn snapshot mới sau mất gói; TLS mã hóa. | Phù hợp input liên tục; UDP không mã hóa, kiểm source IP/session/sequence không thay thế xác thực mật mã. |
 | Phân công kênh | TCP/TLS port 9000: auth, OTP, quản lý account, room, chat, event, snapshot. | UDP port 9000: control input liên tục. Không dùng cho kết quả thắng/thua hoặc snapshot. |
 
-Đây là hybrid stack do nhóm tự phát triển. HMAC không thay thế TLS và không
-bảo vệ bí mật datagram; TCP and UDP port 9000 ingress need approved `/32` restrictions. The previous
-AWS runtime was verified with UDP 9001; this source/config change has not been
-deployed to AWS.
+Đây là hybrid stack do nhóm tự phát triển. Restrict both TCP and UDP 9000
+ingress to explicitly approved `/32` entries. AWS UDP 9000 ingress was not
+present in the latest recorded read-only snapshot, so Internet movement is not
+verified and requires a separately approved narrow rule.
 
 ### 2.7. Kết quả rà soát luồng đăng nhập và client async
 
@@ -292,57 +301,35 @@ chỉ test ngoài repo và chạy TLS loopback trên cổng 19000. Mật khẩu 
 
 ### 3.2. AWS snapshot và chẩn đoán endpoint
 
-Lần triển khai AWS đã được kiểm tra khi người dùng duyệt bật ngày 28/11/2026:
-RDS đạt `available`, EC2 chạy và health checks đều `ok`. Sau đó hạ tầng được
-dừng theo yêu cầu. Kiểm tra read-only mới nhất ngày 28/11 xác nhận EC2 và RDS
-đều `stopped`; dịch vụ systemd/listener không thể được kiểm tra khi EC2 dừng.
-Không thay đổi Security Group hoặc EIP của RDS trong lần kiểm tra mới nhất.
+Read-only snapshot mới nhất ngày 28/11/2026 cho thấy EC2 đang `running` và RDS
+`available`, `PubliclyAccessible=True`. TCP 9000 chấp nhận kết nối và TLS 1.3
+handshake/pin được quan sát; không có đăng nhập test, không truy vấn/ghi
+production DB và không xác minh room/gameplay.
 
 | Tài nguyên | Kết quả quan sát | Ý nghĩa/rủi ro |
 |---|---|---|
-| EC2 | `running`, loại `t3.micro`; health `ok`; systemd `dantophong` active; TCP 9000 và UDP 9001 đang listen. | TLS pin và một luồng Get Code đã được kiểm tra; hai client/mạng khác nhau chưa được thử. |
-| RDS | `available`, engine SQL Server; `PubliclyAccessible=True`. | Cờ public-access đang bật dù ingress hạn chế. Không kết luận DB private; owner cần đánh giá chuyển private-only theo quy trình được duyệt. |
-| VPC/subnet/routing | Không có quan sát đủ trong snapshot này để kết luận subnet hoặc route table cụ thể. | Không khẳng định DB đang private-only hoặc Server↔RDS routing đã được kiểm chứng. |
-| Security Group EC2 | TCP 9000 từ một IPv4 `/32`; SSH 22 từ một IPv4 `/32`. Không thấy `0.0.0.0/0` hoặc `::/0`. | Một `/32` chưa đủ cho hai mạng nếu IP client thứ hai khác; bổ sung chỉ khi được duyệt và xác minh IP hiện hành. |
-| Security Group RDS | TCP 1433 từ một IPv4 `/32` và một tham chiếu Security Group; không thấy `0.0.0.0/0` hoặc `::/0`. | Không công khai cổng DB cho mọi IPv4/IPv6; vẫn cần xem lại `PubliclyAccessible=True`. |
-| Elastic IP | EIP riêng đã được gắn vào EC2 theo phê duyệt; EIP cũ trên `RDSNetworkInterface` được giữ nguyên. | Endpoint ổn định hơn cho EC2; EIP mới có thể phát sinh phí IPv4. Không đưa địa chỉ IP vào report/log. |
+| EC2 | `running`; public endpoint TCP 9000 reachable; TLS 1.3 handshake đạt. | SSH host key chưa được xác minh và SSM không nhận diện instance; listener/service process và kết nối DB từ EC2 chưa xác minh. |
+| RDS | `available`, SQL Server; `PubliclyAccessible=True`. | Không chứng minh DB private; cần owner đánh giá private-only và chi phí trước test. |
+| Security Group EC2 | TCP 9000 ingress chỉ từ một tester `/32`; không tìm thấy UDP 9000 ingress. | TCP chỉ phục vụ nguồn đã cho phép; movement Internet không thể kiểm chứng nếu thiếu rule UDP được phê duyệt. |
+| Security Group RDS | TCP 1433 ingress từ một tester `/32`. | Không phải mục tiêu private EC2-to-RDS; chuyển sang tham chiếu EC2 Security Group/private path chỉ với phê duyệt riêng. |
 
-Root cause của `Cannot connect to server` là client từng dùng endpoint cũ trỏ
-tới EIP của RDS, trong khi SAN chứng chỉ không khớp DNS EC2; biến môi trường
-user-scope cũ còn có thể ghi đè cấu hình trong `server.json`. Client hiện ưu
-tiên cấu hình JSON, endpoint EC2 có EIP riêng, chứng chỉ đã được xoay theo SAN
-mới và helper `Pin` xác minh TLS live thành công. Gói bạn bè được build lại với
-endpoint và pin đã xác minh. Không di chuyển EIP của RDS.
+Không có Security Group, EC2, RDS, production database, EIP hay secret nào
+được thay đổi trong GĐ7. Trước test Internet, kiểm tra lại billing/Free Tier,
+resource state, certificate, hostname và nguồn tester. Chỉ mở TCP/UDP 9000
+cho đúng `/32` được duyệt; không mở `0.0.0.0/0`/`::/0`. RDS 1433 phải private,
+không mở cho client; sau demo dừng EC2 trước RDS. Snapshot không xác nhận chi
+phí Free Tier hay endpoint ổn định.
 
-SMTP dùng `smtp.gmail.com:465`; chỉ ghi nhận trạng thái cấu hình, không ghi
-credential. Trước khi deploy Server Release mới, một Get Code request qua TLS
-được chấp nhận và người dùng xác nhận đã nhận email. Không gửi OTP lặp lại.
-Khi AWS hoạt động, Server Linux Release được triển khai với rollback backup;
-systemd active, SQL Server/RDS kết nối thành công, TCP 9000 và UDP 9001 listen.
-Không sửa Security Group; không tạo hay redeploy RDS. Chi tiết đã khử dữ liệu tại
-[aws-mail-connectivity-diagnosis-20261128.log](docs/evidence/aws-mail-connectivity-diagnosis-20261128.log).
+Client cũ đã gặp lỗi endpoint/certificate mismatch; Launcher hiện ưu tiên
+`launcher.json` so với environment fallback. Lần TLS handshake mới chỉ chứng
+minh transport tới endpoint, không xác minh tài khoản, OTP, SQL, phòng hay
+gameplay. Không chụp UI giả: GUI proof đang BLOCKED vì không có test credentials
+và chưa xác minh service/DB backend.
 
-Trạng thái hiện tại được xác nhận bằng `.\scripts\aws-test-helper.ps1 -Action
-Status`: EC2 và RDS đều `stopped`. Ingress được rà soát không có
-`0.0.0.0/0`/`::/0` cho TCP 9000, UDP 9001 hoặc TCP 1433. Dịch vụ AWS được kiểm
-chứng trước đó dùng UDP 9001; source và template hiện chuyển sang UDP 9000
-cùng số cổng TCP. Chưa deploy thay đổi này và chưa xác minh listener/rule UDP
-9000. Không start/stop, không mở rule và không phát sinh thay đổi AWS trong
-lượt kiểm thử local này.
-
-Một lần kiểm tra AWS cũ được lưu trong
-[TC05-tls-plaintext.log](docs/evidence/TC05-tls-plaintext.log) ghi nhận TLS
-handshake thất bại nhưng probe plaintext nhận phản hồi từ một runtime remote.
-Không thể xác định binary/config remote tại thời điểm đó; không dùng log cũ này
-để kết luận build hiện tại đang chạy TLS trên AWS. TC05 PASS hiện tại chỉ là
-loopback pinned TLS.
-
-Không phát hiện ingress `0.0.0.0/0`/`::/0` cho TCP 9000, UDP 9001 hoặc TCP
-1433. Tuy nhiên, chỉ có một nguồn giới hạn cho TCP 9000 và không có UDP 9001
-ingress. Free Tier API không trả mục sử dụng public IPv4 nên không xác nhận
-được chi phí/Free Tier cho EIP mới; không mở rule và không claim TC02.
-Snapshot lịch sử 27/11 vẫn lưu tại
-[aws-status-readonly-20261127-2005.log](docs/evidence/aws-status-readonly-20261127-2005.log).
+Các log AWS cũ chỉ mô tả thời điểm tương ứng, không thay thế snapshot này:
+[AWS SMTP diagnosis](docs/evidence/aws-mail-connectivity-diagnosis-20261128.log)
+và [read-only snapshot cũ](docs/evidence/aws-status-readonly-20261127-2005.log).
+Không dùng log cũ để khẳng định service hiện hành.
 
 ### 3.3. Tự khởi động và chứng chỉ trên EC2
 
@@ -365,13 +352,14 @@ Script không cài package và không thay đổi AWS. Thay chứng chỉ cũ c�
 
 - Không commit DB connection string, password, SMTP App Password, OTP, token,
   PFX/private key hoặc file `server.env` thật.
-- `server.env.example` và `server.json.example` chỉ là mẫu; secret vận hành
+- `server.env.example` và `launcher.json.example` chỉ là mẫu; secret vận hành
   phải được cấp bằng secret store/environment ngoài Git.
 - Không chụp env file, terminal history, OTP/password/token hoặc IP public.
 - AWS RDS SQL port 1433 chỉ nên nhận traffic từ EC2 Security Group/private
   path và nguồn quản trị được duyệt; tuyệt đối không mở `0.0.0.0/0`/`::/0`.
-- UDP 9000 mang input điều khiển đã HMAC nhưng không được mã hóa; expose chỉ
-  từ IP tester `/32`. Không mở UDP port hoặc TCP 9000 cho toàn Internet.
+- UDP 9000 mang input điều khiển không mã hóa và không có MAC độc lập; session
+  ID/source-IP/sequence checks không thay thế mật mã. Chỉ mở TCP/UDP 9000 từ
+  tester `/32` được duyệt; không mở cho toàn Internet.
 
 ### 3.5. Quy trình vận hành và tái hiện
 
@@ -483,7 +471,7 @@ chứa password/connection string/token; pcapng chỉ là loopback.
 |---|---|---|
 | TC01 | **PASS** | TCP reachability từ một máy; không chứng minh login hay hai mạng. [TC01-tcp-reachability.log](docs/evidence/TC01-tcp-reachability.log) |
 | TC02 | **BLOCKED** | Chưa chạy hai client đăng nhập trên hai mạng độc lập, chưa thấy cùng room/state. [TC02-two-client-gui.log](docs/evidence/TC02-two-client-gui.log) |
-| TC03 | **PARTIAL** | DB-backed harness kiểm bốn racer tạo/join room, gửi UDP movement HMAC/sequence và nhận đủ vị trí trong TCP snapshots; spectator thêm cũng nhận state. Unity GUI chưa xác minh. [local-protocol-integration-20261128-043514.log](docs/evidence/local-protocol-integration-20261128-043514.log) |
+| TC03 | **PARTIAL** | Log DB-backed trước đây kiểm bốn racer UDP/HMAC và TCP snapshots, nhưng phản ánh protocol build cũ; nó không xác minh codec UDP không-MAC hiện tại. Cần rerun protocol harness/runtime bằng source hiện hành. Unity GUI chưa xác minh. [historical integration log](docs/evidence/local-protocol-integration-20261128-043514.log) |
 | TC04 | **PARTIAL** | Một request Get Code live qua TLS đã được server chấp nhận và email thử nghiệm được người dùng xác nhận đã nhận; chưa nhập mã đúng/sai/hết hạn/khóa trên Launcher. Harness DB-backed xác minh các nhánh OTP, login limiter, email persistence và từ chối email khôi phục không khớp. [AWS diagnosis](docs/evidence/aws-mail-connectivity-diagnosis-20261128.log), [integration log](docs/evidence/local-protocol-integration-20261128-043514.log) |
 | TC05 | **PASS** | Ca pinned TLS valid, secondary listener, pin sai, plaintext reject và plaintext tường minh chạy được trên loopback. Không chứng minh Internet. [TC05-pinned-local-20261127-212014.log](docs/evidence/TC05-pinned-local-20261127-212014.log) |
 | TC06 | **PASS** | Loopback capture: plaintext PING đọc được, TLS 1.3 application records được mã hóa. [TC06-TC11-TC12-loopback-capture.log](docs/evidence/TC06-TC11-TC12-loopback-capture.log) |
@@ -530,9 +518,9 @@ chứa password/connection string/token; pcapng chỉ là loopback.
   kiểm OTP hash/expiry/attempt, login limiter, email persistence, đổi email và
   mật khẩu có xác thực, token rotation/revocation, room/spectate/input/reconnect,
   restart, 50 anonymous clients và lỗi framing. Không gửi OTP mail mới.
-  Lần chạy 27/11 xác nhận bốn UDP racers được xác thực HMAC và bốn vị trí
-  server-authoritative xuất hiện trong TCP snapshots; p95 3.4 ms/max 8.0 ms
-  cho tải 50 kết nối anonymous. [Integration log](docs/evidence/local-protocol-integration-20261127-214844.log).
+  Lần chạy 27/11 thuộc protocol cũ có HMAC; kết quả đó không xác minh wire
+  format/protection hiện tại. p95 3.4 ms/max 8.0 ms cho tải 50 kết nối
+  anonymous chỉ áp dụng cho harness khi chạy. [Historical integration log](docs/evidence/local-protocol-integration-20261127-214844.log).
 - Lần tích hợp mới nhất kiểm tra thêm email khôi phục không khớp, cấm đặt lại
   mật khẩu cũ, avatar bắt buộc xác thực mật khẩu hiện tại và lưu/tải đúng theo
   tài khoản. Bốn racer UDP, spectator, snapshots, reconnect/restart, chat,
@@ -588,7 +576,7 @@ Checklist thao tác, khung hình và yêu cầu che dữ liệu chi tiết:
 TC02 cần hai máy trên hai mạng độc lập và AWS chỉ được bật sau phê duyệt chi
 phí; T2–T8/TC03/TC04/TC07 cần Launcher/Unity GUI thật. Local two-client dùng
 hướng dẫn [Chạy hai GUI client](README.md#run-two-gui-clients-on-one-machine);
-đối chiếu endpoint/TLS pin trong `server.json` trước khi đăng nhập.
+đối chiếu endpoint/TLS pin trong `launcher.json` trước khi đăng nhập.
 
 | Ca | Tên ảnh cần lưu trong `docs/evidence/` | Nội dung cần quan sát |
 |---|---|---|
@@ -704,14 +692,16 @@ ngoài repo và listener loopback TLS ở cổng 19000. Biến
 
 ### A.2. AWS — chỉ khi đã duyệt chi phí và thao tác
 
-Trạng thái hiện tại theo read-only check ngày 28/11: EC2 và RDS đều `stopped`;
-RDS có `PubliclyAccessible=True`. Free Tier API không có mục public IPv4 phù hợp;
-chi phí EIP mới chưa xác nhận. Không chuyển EIP đang gắn RDS. Giữ nguyên ingress
-hạn chế; không mở `0.0.0.0/0`/`::/0`.
+Snapshot read-only mới nhất ngày 28/11: EC2 `running`, RDS `available` và
+`PubliclyAccessible=True`; TCP/TLS 9000 reachable nhưng service, DB, login và
+gameplay chưa xác minh. Chi phí/Free Tier chưa xác nhận. Không chuyển EIP đang
+gắn RDS, và không thay đổi AWS nếu chưa có phê duyệt cụ thể. Chỉ mở TCP/UDP
+9000 tới `/32` tester được duyệt; RDS 1433 phải private, không client-facing.
 
 ```powershell
 .\scripts\aws-test-helper.ps1 -Action Status
-# Chỉ sau khi được duyệt: Start (RDS trước EC2), rồi Pin để đối chiếu SHA-256/SAN.
+# Chỉ sau khi được duyệt: kiểm tra trạng thái; nếu cần Start thì RDS trước EC2.
+# TemporaryGameIngress chỉ mở TCP/UDP 9000 chính xác tới các /32 được duyệt.
 .\scripts\aws-test-helper.ps1 -Action Start -RdsInstanceId 'RDS_ID' -Ec2InstanceId 'EC2_ID' -ClientHostName 'DNS_TRONG_SAN' -SshKeyPath 'C:\path\outside\repo\key.pem' -TemporaryGameIngress -SecurityGroupId 'EC2_SG_ID' -SourceIPv4 @('TESTER_A_PUBLIC_IPV4','TESTER_B_PUBLIC_IPV4')
 .\scripts\aws-test-helper.ps1 -Action Pin -ClientHostName 'DNS_TRONG_SAN' -ExpectedThumbprint 'PIN_64_HEX_TU_EC2'
 # Sau test, EC2 dừng trước RDS; helper gỡ chính xác các rule /32 đã thêm.

@@ -15,6 +15,7 @@ namespace UI.Services
         private readonly string _host;
         private readonly int _port;
         private readonly int _udpPort;
+        private readonly string _gameDirectory;
         private readonly bool _useTls;
         private readonly string _certificateThumbprintSha256;
         private readonly SemaphoreSlim _ioLock = new(1, 1);
@@ -30,12 +31,14 @@ namespace UI.Services
         private TcpClient? _client;
         private Stream? _stream;
         private string? _lastConnectionError;
+        private bool _tokenAuthenticated;
         private volatile bool _disposed;
 
         // MỚI: launcher truyền cho game Unity
         public string Host => _host;
         public int Port => _port;
         public int UdpPort => _udpPort;
+        public string GameDirectory => _gameDirectory;
         public bool UseTls => _useTls;
         public string CertificateThumbprintSha256 => _certificateThumbprintSha256;
         public string Token { get; private set; } = string.Empty;
@@ -62,7 +65,8 @@ namespace UI.Services
             int? fileUdpPort = null;
             bool? fileUseTls = null;
             string? fileCertificateThumbprintSha256 = null;
-            string configPath = Path.Combine(AppContext.BaseDirectory, "server.json");
+            string? fileGameDirectory = null;
+            string configPath = Path.Combine(AppContext.BaseDirectory, "launcher.json");
             if (File.Exists(configPath))
             {
                 var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
@@ -70,12 +74,16 @@ namespace UI.Services
                 fileHost = config?.Host;
                 filePort = config?.Port;
                 fileUdpPort = config?.UdpPort;
+                fileGameDirectory = config?.GameDirectory;
                 fileUseTls = config?.UseTls;
                 fileCertificateThumbprintSha256 = config?.CertificateThumbprintSha256;
             }
 
             string? envHost = Environment.GetEnvironmentVariable("DANTOPHONG_SERVER_HOST");
             _host = (host ?? (string.IsNullOrWhiteSpace(fileHost) ? envHost : fileHost) ?? string.Empty).Trim();
+            string? envGameDirectory = Environment.GetEnvironmentVariable("DANTOPHONG_GAME_DIRECTORY");
+            _gameDirectory = (string.IsNullOrWhiteSpace(fileGameDirectory) ? envGameDirectory : fileGameDirectory)?.Trim()
+                ?? string.Empty;
             string? envPort = Environment.GetEnvironmentVariable("DANTOPHONG_SERVER_PORT");
             if (port.HasValue)
             {
@@ -104,6 +112,8 @@ namespace UI.Services
                 throw new InvalidOperationException("DANTOPHONG_UDP_PORT must be an integer between 1 and 65535.");
             else
                 _udpPort = parsedUdpPort;
+            if (_udpPort is < 1 or > 65535)
+                throw new InvalidOperationException("launcher.json must set udpPort to an integer between 1 and 65535.");
             string? envTls = Environment.GetEnvironmentVariable("DANTOPHONG_USE_TLS");
             if (fileUseTls.HasValue)
                 _useTls = fileUseTls.Value;
@@ -114,16 +124,21 @@ namespace UI.Services
             else
                 throw new InvalidOperationException("DANTOPHONG_USE_TLS must be 'true' or 'false'.");
 
+            string? envCertificateThumbprintSha256 =
+                Environment.GetEnvironmentVariable("DANTOPHONG_SERVER_CERT_SHA256");
             _certificateThumbprintSha256 = _useTls
-                ? CertificatePinValidator.NormalizeSha256Thumbprint(fileCertificateThumbprintSha256)
+                ? CertificatePinValidator.NormalizeSha256Thumbprint(
+                    string.IsNullOrWhiteSpace(fileCertificateThumbprintSha256)
+                        ? envCertificateThumbprintSha256
+                        : fileCertificateThumbprintSha256)
                 : string.Empty;
             if (_useTls && string.IsNullOrEmpty(_certificateThumbprintSha256))
-                throw new InvalidOperationException("TLS requires certificateThumbprintSha256 in server.json.");
+                throw new InvalidOperationException("TLS requires certificateThumbprintSha256 in launcher.json.");
 
             if (string.IsNullOrWhiteSpace(_host) || _port is < 1 or > 65535)
-                throw new InvalidOperationException("Thiếu cấu hình DANTOPHONG_SERVER_HOST/PORT hoặc file server.json.");
+                throw new InvalidOperationException("Missing server host or valid TCP port in launcher.json or environment.");
 
-            _heartbeatTimer = new System.Threading.Timer(OnHeartbeatTimer, null, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
+            _heartbeatTimer = new System.Threading.Timer(OnHeartbeatTimer, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
         }
 
         private sealed class ServerConfig
@@ -133,9 +148,10 @@ namespace UI.Services
             public int? UdpPort { get; set; }
             public bool? UseTls { get; set; }
             public string? CertificateThumbprintSha256 { get; set; }
+            public string? GameDirectory { get; set; }
         }
 
-        private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(12);
+        private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(10);
 
         private static void ConfigureTcpKeepAlive(TcpClient client)
         {
@@ -189,7 +205,7 @@ namespace UI.Services
             {
                 DisconnectInternal(raiseEvent: false);
 
-                var client = new TcpClient();
+                var client = new TcpClient { NoDelay = true };
                 ConfigureTcpKeepAlive(client);
                 _client = client;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -278,6 +294,32 @@ namespace UI.Services
                     }
                 }
 
+                if (!string.IsNullOrWhiteSpace(Token) &&
+                    !_tokenAuthenticated &&
+                    !string.Equals(request.Command, Commands.AuthToken, StringComparison.OrdinalIgnoreCase))
+                {
+                    await MessageFramer.SendAsync(_stream!, new RequestPacket
+                    {
+                        Command = Commands.AuthToken,
+                        Token = Token
+                    }, timeout.Token);
+                    ResponsePacket? authentication = await MessageFramer.ReceiveAsync<ResponsePacket>(_stream!, timeout.Token);
+                    if (authentication == null)
+                    {
+                        DisconnectInternal(raiseEvent: true);
+                        return new ResponsePacket
+                        {
+                            Success = false,
+                            Code = ErrorCodes.ServerError,
+                            Message = "Server closed the connection during token reauthentication."
+                        };
+                    }
+                    if (!authentication.Success)
+                        return authentication;
+
+                    _tokenAuthenticated = true;
+                }
+
                 await MessageFramer.SendAsync(_stream!, request, timeout.Token);
                 ResponsePacket? response = await MessageFramer.ReceiveAsync<ResponsePacket>(_stream!, timeout.Token);
 
@@ -292,6 +334,8 @@ namespace UI.Services
                     };
                 }
 
+                if (string.Equals(request.Command, Commands.AuthToken, StringComparison.OrdinalIgnoreCase))
+                    _tokenAuthenticated = response.Success;
                 return response;
             }
             catch (Exception ex)
@@ -346,7 +390,10 @@ namespace UI.Services
             }, token);
 
             if (resp.Success && !string.IsNullOrEmpty(resp.Token))
+            {
                 Token = resp.Token;
+                _tokenAuthenticated = true;
+            }
 
             return resp;
         }
@@ -386,20 +433,12 @@ namespace UI.Services
 
         public Task<ResponsePacket> UpdateCoinsAsync(int delta, CancellationToken token = default)
         {
-            if (delta >= 0 || delta < -5000)
-                return Task.FromResult(new ResponsePacket
-                {
-                    Success = false,
-                    Code = ErrorCodes.InvalidInput,
-                    Message = "Client coin grants are disabled; rewards must be confirmed by the server."
-                });
-
-            return SendAndReceiveAsync(new RequestPacket
+            return Task.FromResult(new ResponsePacket
             {
-                Command = Commands.UpdateCoins,
-                CoinsDelta = delta,
-                RequestId = Guid.NewGuid().ToString("N")
-            }, token);
+                Success = false,
+                Code = ErrorCodes.InvalidInput,
+                Message = "Client coin changes are disabled; balances and rewards are server-owned."
+            });
         }
 
         public Task<ResponsePacket> UploadAvatarAsync(
@@ -461,6 +500,7 @@ namespace UI.Services
             }, token);
 
             Token = string.Empty;
+            _tokenAuthenticated = false;
             DisconnectInternal(raiseEvent: true);
             return resp;
         }
@@ -535,6 +575,7 @@ namespace UI.Services
 
             _stream = null;
             _client = null;
+            _tokenAuthenticated = false;
 
             if (raiseEvent)
                 ConnectionStatusChanged?.Invoke(false, "Disconnected");

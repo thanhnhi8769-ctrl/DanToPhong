@@ -278,4 +278,4 @@ fi
 echo "Service enabled and active; TLS TCP 9000 and authenticated UDP 9000 are listening."
 echo "Certificate SAN host: $CERT_HOST"
 echo "SHA-256 certificate thumbprint: $THUMBPRINT"
-echo "Client server.json host must exactly match the SAN host above."
+echo "Client launcher.json host must exactly match the SAN host above."

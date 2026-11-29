@@ -304,7 +304,7 @@ namespace DanToPhong.Server
             return (false, ErrorCodes.InsufficientCoins, "Số xu hiện tại không đủ.", user);
         }
 
-        internal async Task AwardRaceWinnerAsync(Guid matchId, int userId, int coins, CancellationToken token)
+        internal async Task<int> AwardRaceWinnerAsync(Guid matchId, int userId, int coins, CancellationToken token)
         {
             if (coins < 0)
                 throw new ArgumentOutOfRangeException(nameof(coins));
@@ -325,13 +325,17 @@ namespace DanToPhong.Server
                     UPDATE dbo.NguoiDung SET Coins=Coins+@Coins WHERE UserId=@UserId;
                     IF @@ROWCOUNT = 0
                         THROW 51001, 'Race winner account was not found.', 1;
-                END;", conn, tx);
+                END;
+                SELECT Coins FROM dbo.NguoiDung WHERE UserId=@UserId;", conn, tx);
             cmd.Parameters.Add("@MatchId", SqlDbType.UniqueIdentifier).Value = matchId;
             cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
             cmd.Parameters.Add("@Coins", SqlDbType.Int).Value = coins;
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            object? balance = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
             await tx.CommitAsync(token).ConfigureAwait(false);
+            if (balance == null || balance == DBNull.Value)
+                throw new InvalidOperationException("The race winner account balance could not be loaded.");
             XoaCacheKho(userId);
+            return Convert.ToInt32(balance);
         }
 
         internal async Task<ResponsePacket> CongTruXuTrongGiaoDichAsync(

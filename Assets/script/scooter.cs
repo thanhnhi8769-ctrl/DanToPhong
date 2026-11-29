@@ -192,6 +192,7 @@ public class scooter : MonoBehaviour
     public bool IsRemoteControlled { get { return remoteControlled; } }
     public float NetworkThrottle { get { return dangTangToc ? 1f : dangLui ? -1f : 0f; } }
     public float NetworkSteer { get { return dauVaoRe; } }
+    public float NetworkSpeed { get { return tocDoDangChay; } }
     public int SoMauXe { get { return 2; } }
     public int MauDangDung { get { return mauDangDung; } }
 
@@ -988,7 +989,7 @@ public class scooter : MonoBehaviour
 
         Vector3 ngang = Vector3.Cross(Vector3.up, huong);
         Vector3 vt = rb.position;
-        float nhin = khoangDoMepTruoc + Mathf.Abs(tocDoDangChay) * Time.fixedDeltaTime * 2f;
+        float nhin = khoangDoMepTruoc + Mathf.Abs(tocDoDangChay) * Time.fixedDeltaTime;
 
         if (!CoMatDuongTai(vt + huong * nhin)) ThemPhapTuyenTuong(-huong);
 
@@ -1077,16 +1078,10 @@ public class scooter : MonoBehaviour
         }
 
         float doc = Input.GetAxisRaw("Vertical");
-        if (Input.GetKey(KeyCode.W)) doc = 1f;
-        else if (Input.GetKey(KeyCode.S)) doc = -1f;
-
         float re = Input.GetAxisRaw("Horizontal");
-        if (Input.GetKey(KeyCode.D)) re = 1f;
-        else if (Input.GetKey(KeyCode.A)) re = -1f;
-        dauVaoRe = re;
-
         dangTangToc = doc > 0.1f;
         dangLui = doc < -0.1f;
+        dauVaoRe = Mathf.Clamp(re, -1f, 1f);
 
         if (dangTangToc) xeDangBat = true;
 

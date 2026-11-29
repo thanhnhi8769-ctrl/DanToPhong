@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -17,6 +18,9 @@ public class MenuLeaderboard : MonoBehaviour
     private void Start()
     {
         font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        if (font == null)
+            font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+
         Canvas canvas = FindFirstObjectByType<Canvas>();
         if (canvas == null) return;
 
@@ -32,19 +36,20 @@ public class MenuLeaderboard : MonoBehaviour
 
         Text t = MakeText(btn.transform, "Label", "LEADERBOARD", 36, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
         Stretch(t.rectTransform);
-        if (btn.GetComponent<ButtonFx>() == null) btn.AddComponent<ButtonFx>();   // hiệu ứng hover giống các nút khác
+        if (btn.GetComponent<ButtonFx>() == null) btn.AddComponent<ButtonFx>();
     }
 
     private void Update()
     {
-        if (overlay != null && InputEscapeUtility.TryConsume()) Dong();
+        if (overlay != null && overlay.activeSelf && InputEscapeUtility.TryConsume())
+            Dong();
     }
 
     public static bool DongNeuDangMo()
     {
         foreach (MenuLeaderboard leaderboard in FindObjectsByType<MenuLeaderboard>(FindObjectsSortMode.None))
         {
-            if (leaderboard == null || leaderboard.overlay == null) continue;
+            if (leaderboard == null || leaderboard.overlay == null || !leaderboard.overlay.activeSelf) continue;
             leaderboard.Dong();
             return true;
         }
@@ -68,7 +73,7 @@ public class MenuLeaderboard : MonoBehaviour
         overlay = new GameObject("LeaderboardOverlay", typeof(RectTransform), typeof(Image));
         overlay.transform.SetParent(canvas.rootCanvas.transform, false);
         Stretch(overlay.GetComponent<RectTransform>());
-        overlay.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.78f);   // chặn click xuống nền
+        overlay.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.78f);
 
         GameObject vien = Box(overlay.transform, "Border", vang, 780f, 760f);
         GameObject panel = Box(vien.transform, "Panel", new Color(0.07f, 0.04f, 0.12f, 1f), 774f, 754f);
@@ -119,7 +124,7 @@ public class MenuLeaderboard : MonoBehaviour
         }
 
         Resp res = await ServerClient.CallAsync(new Req { command = "BANGXEPHANG" });
-        if (overlay == null) return;   // đã đóng trong lúc chờ
+        if (overlay == null) return;
 
         if (res == null || !res.success || res.leaderboard == null)
         {
@@ -130,7 +135,7 @@ public class MenuLeaderboard : MonoBehaviour
         for (int r = 0; r < Rows && r < res.leaderboard.Count; r++)
         {
             LbEntry e = res.leaderboard[r];
-            bool me = e.username == LauncherArgs.User;
+            bool me = string.Equals(e.username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase);
             string name = string.IsNullOrEmpty(e.fullName) || e.fullName == e.username ? e.username : e.fullName + " (@" + e.username + ")";
             string[] vals = { e.rank.ToString(), string.IsNullOrEmpty(e.racerId) ? "-" : e.racerId, name, e.coins.ToString("N0") };
             for (int c = 0; c < 4; c++)
@@ -161,7 +166,12 @@ public class MenuLeaderboard : MonoBehaviour
         GameObject go = new GameObject(name, typeof(RectTransform), typeof(Text));
         go.transform.SetParent(parent, false);
         Text t = go.GetComponent<Text>();
-        t.font = font; t.text = text; t.fontSize = size; t.fontStyle = style; t.color = color; t.alignment = anchor;
+        t.font = font;
+        t.text = text;
+        t.fontSize = size;
+        t.fontStyle = style;
+        t.color = color;
+        t.alignment = anchor;
         t.raycastTarget = false;
         t.horizontalOverflow = HorizontalWrapMode.Overflow;
         return t;

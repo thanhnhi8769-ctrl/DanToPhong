@@ -37,8 +37,8 @@ internal static class EmailVerificationService
         message.Body = new TextPart("plain")
         {
             Text = passwordReset
-                ? $"Your password reset code is {code}. It expires in 10 minutes."
-                : $"Your registration code is {code}. It expires in 10 minutes."
+                ? $"Your password reset code is {code}. It expires in 60 seconds."
+                : $"Your registration code is {code}. It expires in 60 seconds."
         };
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);

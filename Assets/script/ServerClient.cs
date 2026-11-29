@@ -19,9 +19,10 @@ public class Req
 {
     public string command, token, category, mapName, sceneName, matchId, targetId, roomId, mode, requestId;
     public string chatMessage, gameEventType;
-    public int userId, itemIndex, coinsDelta, price, playerCount, maxPlayers, vehicleIndex, clientTick, checkpointIndex, totalCheckpoints;
-    public bool isRacing, isReady, brake;
-    public float positionX, positionY, positionZ, rotationY, throttle, steer;
+    public int userId, itemIndex, coinsDelta, price, playerCount, maxPlayers, vehicleIndex, clientTick, checkpointIndex, totalCheckpoints, udpSequence;
+    public uint udpSessionId;
+    public bool isRacing, isReady, brake, isEliminated;
+    public float positionX, positionY, positionZ, rotationY, throttle, steer, speed;
     public long clientTimestampMs, afterMessageId;
 }
 [Serializable] public class ItemDto { public string category; public int itemIndex; public bool isEquipped; }
@@ -29,7 +30,8 @@ public class Req
 [Serializable] public class UserDto { public string username, fullName, racerId, email, avatarPath; public int coins; }
 [Serializable] public class InviteDto { public string roomCode, fromName; }
 [Serializable] public class LbEntry { public int rank, coins; public string racerId, username, fullName; }
-[Serializable] public class GamePlayerDto
+[Serializable]
+public class GamePlayerDto
 {
     public int userId, spawnIndex, vehicleIndex;
     public string username;
@@ -40,33 +42,40 @@ public class Req
     public bool isEliminated, isFinished, isDisconnected;
     public long serverTimestampMs;
 }
-[Serializable] public class GameEventDto
+[Serializable]
+public class GameEventDto
 {
     public long eventId, serverTimestampMs;
-    public string type, username;
-    public int userId, checkpointIndex;
+    public string type, username, resultMessage;
+    public int userId, checkpointIndex, winnerSlot, rewards, coins;
+    public bool byLastStanding;
 }
-[Serializable] public class RoomChatMessageDto
+[Serializable]
+public class RoomChatMessageDto
 {
     public long messageId, serverTimestampMs;
     public string username, message;
 }
- [Serializable] public class RoomPlayerDto
+[Serializable]
+public class RoomPlayerDto
 {
     public int userId;
-    public string username, sceneName;
-     public bool isHost, isReady, isReturnedToLobby;
+    public string username, avatarPath, sceneName;
+    public int vehicleIndex, spawnIndex;
+    public bool isHost, isReady, isRaceReady, isReturnedToLobby;
 }
-[Serializable] public class Resp
+[Serializable]
+public class Resp
 {
-     public bool success, isHost, isSpectator, isReturnedToLobby, isRacing, gameFinished, canStart;
-    public string code, command, message, roomId, matchId, mapName, winnerUsername;
-    public string udpSessionId, udpKey;
-    public uint udpNextSequence;
-    public int playerCount, maxPlayers, spawnIndex, readyPlayerCount, unreadyPlayerCount;
+    public bool success, isHost, isSpectator, isReturnedToLobby, isRacing, isLoading, gameFinished, canStart, byLastStanding;
+    public string code, command, message, roomId, matchId, mapName, winnerUsername, resultMessage;
+    public string @event;
+    public uint udpSessionId;
+    public int playerCount, maxPlayers, spawnIndex, slot, readyPlayerCount, unreadyPlayerCount, raceReadyPlayerCount;
+    public int winnerSlot, rewards, coins;
     public int udpPort;
     public int winnerUserId;
-    public long serverTick, serverTimestampMs;
+    public long serverTick, serverTimestampMs, startAtServerMs;
     public InvDto inventory;
     public UserDto user;
     public string avatarBase64;
@@ -81,6 +90,8 @@ public class Req
 public static class ServerClient
 {
     private const int MaxPacketBytes = 64 * 1024;
+    private const int TIMEOUT_MS = 8000;
+
     private static TcpClient tcp;
     private static Stream ns;
     private static readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
@@ -97,12 +108,14 @@ public static class ServerClient
     private static readonly HashSet<string> Idempotent = new HashSet<string>
     {
         "XACTHUCTOKEN", "LAYKHO", "LAYTHONGTIN", "LAYAVATAR", "PING",
-        "CAPNHATPHONG", "XOAPHONG", "CHONMAP", "TRANGBI", "CAPNHATXU", "MUAHANG",
-        "ROOM_SCENE", "ROOM_RETURN", "SOLO_FINISH"
+        "CHONMAP", "TRANGBI", "MUAHANG",
+        "ROOM_SET_MAP", "ROOM_SET_CAR",
+        "ROOM_SCENE", "ROOM_RETURN", "SOLO_FINISH", "READY"
     };
 
     public static InvDto Cache;
-    public static bool Ready => Cache != null && ns != null;
+    public static bool Ready => !closed && Cache != null && ns != null;
+    public static string LastConnectionError { get; private set; } = "";
 
     public static bool ValidateServerCertificate(
         object sender,
@@ -117,8 +130,6 @@ public static class ServerClient
     // Bắn khi kho (xu / xe / map) khác với Cache hiện tại (kể cả khi Cache vừa bị game sửa lạc quan rồi server từ chối)
     public static event Action DaCapNhat;
 
-    // JsonUtility KHÔNG bao giờ trả null cho field class lồng nhau: response không có kho vẫn cho ra
-    // một InvDto rỗng (coins = 0). Server luôn gửi selectedMap khi có kho, nên dùng nó làm dấu hiệu.
     private static bool CoKho(Resp r)
     {
         return r != null && r.inventory != null && !string.IsNullOrWhiteSpace(r.inventory.selectedMap);
@@ -148,9 +159,16 @@ public static class ServerClient
         await connectGate.WaitAsync();
         try
         {
-            if (!closed && ns != null && tcp != null && tcp.Connected && Cache != null) return true;
+            if (!closed && ns != null && tcp != null && tcp.Connected && Cache != null)
+            {
+                LastConnectionError = "";
+                return true;
+            }
             if (string.IsNullOrWhiteSpace(LauncherArgs.Host) || LauncherArgs.Port < 1 || LauncherArgs.Port > 65535 || string.IsNullOrWhiteSpace(LauncherArgs.Token))
+            {
+                LastConnectionError = "Launcher host, TCP port, or login token is missing or invalid.";
                 throw new InvalidOperationException("Launcher connection arguments are missing or invalid.");
+            }
             closed = false;
             int version = Interlocked.Increment(ref lifecycleVersion);
             await OpenAsync(version);
@@ -158,21 +176,51 @@ public static class ServerClient
 
             Resp r = await SendOnce(new Req { command = "XACTHUCTOKEN", token = LauncherArgs.Token });
             if (closed || version != Volatile.Read(ref lifecycleVersion)) return false;
-            if (r == null || !r.success) { Close(); return false; }
+            if (r == null || !r.success)
+            {
+                LastConnectionError = r == null
+                    ? (string.IsNullOrWhiteSpace(LastConnectionError) ? "The server closed the connection during token authentication." : LastConnectionError)
+                    : "Session token rejected or expired: " + (r.message ?? r.code ?? "authentication failed");
+                Close();
+                return false;
+            }
 
             r = await SendOnce(new Req { command = "LAYKHO" });
             if (closed || version != Volatile.Read(ref lifecycleVersion)) return false;
-            if (r != null && r.success && Cache != null) return true;
+            if (r != null && r.success && Cache != null)
+            {
+                LastConnectionError = "";
+                return true;
+            }
+            LastConnectionError = r == null
+                ? (string.IsNullOrWhiteSpace(LastConnectionError) ? "The server did not return the account inventory." : LastConnectionError)
+                : "The server could not load the account inventory: " + (r.message ?? r.code ?? "request failed");
             Close();
             return false;
         }
         catch (Exception e)
         {
+            LastConnectionError = DescribeConnectionFailure(e);
             Debug.LogWarning("[ServerClient] " + e.Message);
             Close();
             return false;
         }
         finally { connectGate.Release(); }
+    }
+
+    private static string DescribeConnectionFailure(Exception exception)
+    {
+        if (exception is AuthenticationException)
+            return "TLS negotiation or certificate-pin validation failed: " + exception.Message;
+        if (exception is TimeoutException)
+            return "Connection or server response timed out.";
+        if (exception is SocketException socketException)
+            return "Socket error " + socketException.SocketErrorCode + ": " + socketException.Message;
+        if (exception is IOException ioException && ioException.InnerException is SocketException innerSocketException)
+            return "Socket error " + innerSocketException.SocketErrorCode + ": " + innerSocketException.Message;
+        if (exception is OperationCanceledException)
+            return "Connection was cancelled.";
+        return exception.GetType().Name + ": " + exception.Message;
     }
 
     private static async Task OpenAsync(int expectedVersion)
@@ -186,8 +234,9 @@ public static class ServerClient
         tcp = null;
         try { oldStream?.Dispose(); } catch { }
         try { oldClient?.Close(); } catch { }
+        try { oldClient?.Dispose(); } catch { }
 
-        TcpClient client = new TcpClient();
+        TcpClient client = new TcpClient { NoDelay = true };
         tcp = client;
         Stream stream = null;
         try
@@ -295,8 +344,8 @@ public static class ServerClient
     // ---------------------------------------------------------------------
     public static async Task<Resp> CallAsync(Req req)
     {
-        if (closed || ns == null) return null;
-        if (req.command == "CAPNHATXU" || req.command == "MUAHANG")
+        if (req == null || closed || ns == null) return null;
+        if (req.command == "MUAHANG")
             req.requestId = string.IsNullOrWhiteSpace(req.requestId) ? Guid.NewGuid().ToString("N") : req.requestId;
 
         int id = connId;
@@ -304,7 +353,7 @@ public static class ServerClient
         if (r != null) return r;
 
         // Lệnh không gửi lại được: chỉ nối lại rồi lấy số xu/kho thật từ server
-        if (!Idempotent.Contains(req.command))
+        if (string.IsNullOrEmpty(req.command) || !Idempotent.Contains(req.command))
         {
             Resync();
             return null;
@@ -322,7 +371,7 @@ public static class ServerClient
             if (r != null) return r;
             id = connId;
         }
-        if (req.command == "CAPNHATXU" || req.command == "MUAHANG") Resync();
+        if (req.command == "MUAHANG") Resync();
         return null;
     }
 
@@ -333,11 +382,12 @@ public static class ServerClient
         await gate.WaitAsync();
         try
         {
-            if (ns == null) return null;
+            if (closed || ns == null) return null;
             (resp, khoDoi) = await ExchangeVoiTimeout(req);
         }
         catch (Exception e)
         {
+            LastConnectionError = DescribeConnectionFailure(e);
             Debug.LogWarning("[ServerClient] " + e.Message);
             return null;
         }
@@ -351,19 +401,24 @@ public static class ServerClient
     // Gửi 1 gói + đọc 1 gói. Gọi khi đang giữ gate. KhoDoi = kho mới khác Cache hiện tại.
     private static async Task<(Resp Resp, bool KhoDoi)> Exchange(Req req)
     {
+        Stream activeStream = ns;
+        if (activeStream == null)
+            throw new IOException("Server stream is not connected.");
 
         byte[] body = Encoding.UTF8.GetBytes(JsonUtility.ToJson(req));
         if (body.Length <= 0 || body.Length > MaxPacketBytes)
             throw new InvalidDataException("Request packet exceeds the 64 KiB protocol limit.");
         byte[] head = new byte[4];
         BinaryPrimitives.WriteInt32BigEndian(head, body.Length);
-        await ns.WriteAsync(head, 0, 4);
-        await ns.WriteAsync(body, 0, body.Length);
+        await activeStream.WriteAsync(head, 0, 4);
+        await activeStream.WriteAsync(body, 0, body.Length);
 
-        byte[] lb = await ReadN(4);
+        byte[] lb = await ReadN(activeStream, 4);
         int len = BinaryPrimitives.ReadInt32BigEndian(lb);
         if (len <= 0 || len > MaxPacketBytes) throw new InvalidDataException("Response packet length is outside the 64 KiB protocol limit.");
-        byte[] rb = await ReadN(len);
+        byte[] rb = await ReadN(activeStream, len);
+        if (closed) throw new OperationCanceledException("ServerClient was closed.");
+
         Resp resp = JsonUtility.FromJson<Resp>(Encoding.UTF8.GetString(rb));
         if (resp == null) throw new InvalidDataException("Server response is not a valid JSON packet.");
 
@@ -376,13 +431,13 @@ public static class ServerClient
         return (resp, doi);
     }
 
-    private static async Task<byte[]> ReadN(int n)
+    private static async Task<byte[]> ReadN(Stream stream, int n)
     {
         byte[] b = new byte[n];
         int o = 0;
         while (o < n)
         {
-            int r = await ns.ReadAsync(b, o, n - o);
+            int r = await stream.ReadAsync(b, o, n - o);
             if (r == 0) throw new Exception("Server closed connection");
             o += r;
         }
@@ -403,12 +458,11 @@ public static class ServerClient
         try
         {
             await Task.Delay(300);
-            if (await ReconnectAsync())
+            if (!closed && await ReconnectAsync())
                 await SendOnce(new Req { command = "LAYKHO" });
         }
         finally { resyncing = false; }
     }
-    private const int TIMEOUT_MS = 8000;
 
     private static async Task<(Resp Resp, bool KhoDoi)> ExchangeVoiTimeout(Req req)
     {
@@ -425,10 +479,17 @@ public static class ServerClient
         }
 
         // Quá hạn: đóng socket để Exchange kết thúc bằng lỗi và NHẢ gate (nếu không mọi lệnh sau sẽ treo mãi)
-        try { ns?.Dispose(); } catch { }
+        Stream oldStream = ns;
+        TcpClient oldClient = tcp;
+        ns = null;
+        tcp = null;
+        try { oldStream?.Dispose(); } catch { }
+        try { oldClient?.Close(); } catch { }
+        try { oldClient?.Dispose(); } catch { }
         _ = t.ContinueWith(x => { var e = x.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         throw new TimeoutException("Server timeout");
     }
+
     // Hỏi lại server để cache khớp launcher
     public static async Task LamMoi()
     {
@@ -448,8 +509,13 @@ public static class ServerClient
     {
         closed = true;
         Interlocked.Increment(ref lifecycleVersion);
-        try { ns?.Dispose(); } catch { }
-        try { tcp?.Close(); } catch { }
-        ns = null; tcp = null; Cache = null;
+        Stream oldStream = ns;
+        TcpClient oldClient = tcp;
+        ns = null;
+        tcp = null;
+        Cache = null;
+        try { oldStream?.Dispose(); } catch { }
+        try { oldClient?.Close(); } catch { }
+        try { oldClient?.Dispose(); } catch { }
     }
 }

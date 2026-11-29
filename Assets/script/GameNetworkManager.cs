@@ -28,7 +28,6 @@ public class GameNetworkManager : MonoBehaviour
     private bool daTaoXe = false;
     private static bool daDangKySceneLoaded = false;
 
-    // Renderer đã được tách material riêng (mỗi xe một bản, tránh dùng chung màu giữa các xe)
     private static readonly RaycastHit[] bufferRay = new RaycastHit[32];
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -53,7 +52,6 @@ public class GameNetworkManager : MonoBehaviour
 
         if (!SceneNames.IsRaceMap(ten)) return;
 
-        // Kiểm tra theo ĐÚNG scene vừa nạp (scene cũ có thể chưa kịp bị huỷ)
         bool daCo = false;
         foreach (GameNetworkManager g in FindObjectsByType<GameNetworkManager>(FindObjectsSortMode.None))
         {
@@ -98,17 +96,12 @@ public class GameNetworkManager : MonoBehaviour
         StartCoroutine(ChoVaoPhongVaSinhXe());
     }
 
-    // Rời game (thoát / về menu / đổi map): bật bộ đếm chờ ở lobby để game kịp dọn và tải lại
-    
-        private void OnDestroy()
+    private void OnDestroy()
     {
-            if (daTaoXe)
+        if (daTaoXe)
             VaoGameCooldown.BatDau();
     }
 
-
-    // OnGUI chạy 2 lần mỗi frame và sinh rác ngay cả khi không vẽ gì: chỉ biên dịch khi cần debug
-    // (thêm XE_DEBUG vào Project Settings > Player > Scripting Define Symbols để bật lại)
 #if XE_DEBUG
     private void OnGUI()
     {
@@ -180,21 +173,41 @@ public class GameNetworkManager : MonoBehaviour
 
     private IEnumerator ChoVaoPhongVaSinhXe()
     {
+        Resp roomState = null;
+        bool hasValidRoomState = false;
+
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
+        {
+            var stateRequest = ServerClient.CallAsync(new Req { command = "ROOM_STATE" });
+            float stateDeadline = Time.unscaledTime + 8f;
+            while (!stateRequest.IsCompleted && Time.unscaledTime < stateDeadline)
+                yield return null;
+
+            if (stateRequest.IsCompleted)
+                roomState = stateRequest.Result;
+
+            hasValidRoomState = roomState != null && roomState.success;
+            if (!hasValidRoomState)
+                Debug.LogWarning("[GameNetworkManager] Authoritative room state was unavailable; using cached spawn and vehicle selection.");
+            else
+                LauncherArgs.SpawnIndex = Mathf.Clamp(roomState.slot, 0, 3);
+        }
+        else
+        {
+            LauncherArgs.SpawnIndex = 0;
+        }
+
         yield return new WaitForSecondsRealtime(0.25f);
 
         if (daTaoXe) yield break;
         daTaoXe = true;
-
-        if (GameObject.Find("XE_CUA_TOI") != null) yield break;
 
         Vector3 viTriSpawn = DatLenMatDuong(new Vector3(3f, 2f, 4f));
         Quaternion gocSpawn = Quaternion.identity;
 
         if (spawnPoints != null && spawnPoints.Length > 0 && spawnPoints[0] != null)
         {
-            int playerIndex = string.IsNullOrWhiteSpace(LauncherArgs.Room)
-                ? 0
-                : Mathf.Abs(LauncherArgs.SpawnIndex) % spawnPoints.Length;
+            int playerIndex = Mathf.Clamp(LauncherArgs.SpawnIndex, 0, Mathf.Min(3, spawnPoints.Length - 1));
 
             Transform chosenSpawn = spawnPoints[playerIndex];
             gocSpawn = chosenSpawn.rotation;
@@ -204,42 +217,87 @@ public class GameNetworkManager : MonoBehaviour
         }
 
         int indexXe = VehicleCatalog.GetSelectedIndex();
-        GameObject xe = null;
-
-        GameObject prefab = Resources.Load<GameObject>(tenPrefabXeGoc);
-        if (prefab != null)
-            xe = Instantiate(prefab, viTriSpawn, gocSpawn);
-
-        if (xe != null)
+        if (hasValidRoomState && roomState.roomPlayers != null)
         {
-            xe.name = "XE_CUA_TOI";
-            xe.SetActive(true);
-
-            NangXeKhoiMatDuong(xe, viTriSpawn.y - doCaoThaXe);
-            KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
-            scooter controller = xe.GetComponent<scooter>();
-            if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
+            foreach (RoomPlayerDto player in roomState.roomPlayers)
             {
-                if (controller != null) controller.SetNetworkControlled(true);
-                TcpGameplaySync sync = GetComponent<TcpGameplaySync>();
-                if (sync == null) sync = gameObject.AddComponent<TcpGameplaySync>();
-                sync.ConfigureLocalCar(xe, indexXe, Mathf.Clamp(tanSoGui, 15, 20));
+                if (player != null &&
+                    string.Equals(player.username, LauncherArgs.User, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    indexXe = Mathf.Clamp(player.vehicleIndex, 0, 24);
+                    break;
+                }
             }
-
-            xe.SendMessage("LuuDiemXuatPhat", SendMessageOptions.DontRequireReceiver);
-
-            CinemachineCamera cam = FindFirstObjectByType<CinemachineCamera>();
-            if (cam != null)
-            {
-                Transform diemBamCam = xe.transform.Find("pointFollowTarget");
-                cam.Target.TrackingTarget = (diemBamCam != null) ? diemBamCam : xe.transform;
-            }
-
-            StartCoroutine(DamBaoMauXeSauKhiSpawn(xe, indexXe));
         }
+
+        GameObject xe = GameObject.Find("XE_CUA_TOI");
+        if (xe == null)
+        {
+            GameObject prefab = Resources.Load<GameObject>(tenPrefabXeGoc);
+            if (prefab != null)
+                xe = Instantiate(prefab, viTriSpawn, gocSpawn);
+        }
+
+        if (xe == null)
+        {
+            Debug.LogError("[GameNetworkManager] Could not create the local scooter; Resources/" + tenPrefabXeGoc + " is missing.");
+            yield break;
+        }
+
+        xe.name = "XE_CUA_TOI";
+        xe.SetActive(true);
+
+        bool appliedServerTransform = false;
+        if (hasValidRoomState && roomState.gamePlayers != null)
+        {
+            foreach (GamePlayerDto player in roomState.gamePlayers)
+            {
+                if (player == null ||
+                    !string.Equals(player.username, LauncherArgs.User, System.StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                Vector3 serverPos = new Vector3(player.positionX, player.positionY, player.positionZ);
+                if (serverPos.sqrMagnitude > 0.0001f)
+                {
+                    xe.transform.SetPositionAndRotation(
+                        serverPos,
+                        Quaternion.Euler(player.rotationX, player.rotationY, player.rotationZ));
+                    Rigidbody body = xe.GetComponent<Rigidbody>();
+                    if (body != null)
+                        body.position = xe.transform.position;
+                    Physics.SyncTransforms();
+                    appliedServerTransform = true;
+                }
+                break;
+            }
+        }
+
+        if (!appliedServerTransform)
+            NangXeKhoiMatDuong(xe, viTriSpawn.y - doCaoThaXe);
+
+        KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
+        scooter controller = xe.GetComponent<scooter>();
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
+        {
+            //if (controller != null) controller.SetNetworkControlled(true);
+            TcpGameplaySync sync = GetComponent<TcpGameplaySync>();
+            if (sync == null) sync = gameObject.AddComponent<TcpGameplaySync>();
+            sync.ConfigureLocalCar(xe, indexXe, Mathf.Clamp(tanSoGui, 15, 20));
+            sync.ConfigureRoomState(roomState);
+        }
+
+        xe.SendMessage("LuuDiemXuatPhat", SendMessageOptions.DontRequireReceiver);
+
+        CinemachineCamera cam = FindFirstObjectByType<CinemachineCamera>();
+        if (cam != null)
+        {
+            Transform diemBamCam = xe.transform.Find("pointFollowTarget");
+            cam.Target.TrackingTarget = (diemBamCam != null) ? diemBamCam : xe.transform;
+        }
+
+        StartCoroutine(DamBaoMauXeSauKhiSpawn(xe, indexXe));
     }
 
-    // Chỉ áp lại 1 lần sau spawn (trước đây 2 lần, mỗi lần dựng lại bảng node + SyncTransforms)
     private IEnumerator DamBaoMauXeSauKhiSpawn(GameObject xe, int indexXe)
     {
         yield return new WaitForSeconds(0.2f);
@@ -294,7 +352,6 @@ public class GameNetworkManager : MonoBehaviour
         return thap == float.MaxValue ? float.NaN : thap;
     }
 
-    // Bảng tên -> node dựng 1 lần cho mỗi lần áp màu
     private static Transform bangGoc;
     private static readonly Dictionary<string, Transform> bangNode = new Dictionary<string, Transform>();
     private static readonly List<Transform> bufferNode = new List<Transform>(256);
@@ -480,12 +537,10 @@ public class GameNetworkManager : MonoBehaviour
 
         if (coDuLieu)
         {
-            // ApplyPaint uses per-renderer property blocks; source/prefab materials stay unchanged.
             VehicleCatalog.ApplyPaint(mauDuocChon.gameObject, du.color);
         }
     }
 
-    // Chỉ dùng bounds của renderer (đọc thẳng từ transform) nên không cần SyncTransforms ở đây
     private static void DongBoBoxColliderThanXe(GameObject xeRoot, Transform mauDuocChon)
     {
         Bounds bWorld = new Bounds();

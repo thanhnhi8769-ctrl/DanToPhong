@@ -113,12 +113,14 @@ try {
     dotnet build .\UI\DanToPhong.Server\DanToPhong.Server.csproj -c Release --no-restore -p:BaseOutputPath=bin\local-run\
     if ($LASTEXITCODE -ne 0) { throw 'Server Release build failed; server was not started.' }
 
-    Write-Host '[CONFIG] Copy these public endpoint values to an untracked server.json beside each Launcher:'
+    Write-Host '[CONFIG] Save these endpoint values in an untracked launcher.json beside each Launcher:'
     [ordered]@{
         host = 'localhost'
         port = 19000
+        udpPort = 9000
         useTls = $true
         certificateThumbprintSha256 = $pin
+        gameDirectory = 'Game'
     } | ConvertTo-Json
     Write-Host '[TLS] Generated a unique self-signed localhost certificate outside the repository; no certificate-store import was performed.'
     Write-Host "[TLS] Temporary certificate path: $certificatePath"

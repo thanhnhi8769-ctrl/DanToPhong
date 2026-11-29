@@ -66,9 +66,10 @@ try {
         udpPort = 9000
         useTls = $true
         certificateThumbprintSha256 = $pin
+        gameDirectory = 'Game'
     } | ConvertTo-Json
     [System.IO.File]::WriteAllText(
-        (Join-Path $package 'server.json'),
+        (Join-Path $package 'launcher.json'),
         $clientConfig,
         [System.Text.UTF8Encoding]::new($false))
 
@@ -80,7 +81,8 @@ Dan To Phong friend test package
 3. Keep the network connected to $ServerHost.
 
 The client uses TCP/TLS port 9000 for reliable operations and UDP port 9000
-for authenticated movement input. The configured TLS pin is in server.json.
+for authenticated movement input. The endpoint, TLS pin, and game folder are
+configured in launcher.json.
 Do not edit the pin or disable TLS validation. If the certificate rotates,
 obtain the newly verified pin from the project owner.
 "@

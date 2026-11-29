@@ -27,8 +27,6 @@ public static class SceneNames
         if (string.Equals(sceneName, Game1, StringComparison.OrdinalIgnoreCase)) return Game1;
         if (string.Equals(sceneName, Game2, StringComparison.OrdinalIgnoreCase)) return Game2;
         if (string.Equals(sceneName, Game3, StringComparison.OrdinalIgnoreCase)) return Game3;
-        if (string.Equals(sceneName, "game 2", StringComparison.OrdinalIgnoreCase)) return Game2;
-        if (string.Equals(sceneName, "game 3", StringComparison.OrdinalIgnoreCase)) return Game3;
         return DefaultMap;
     }
 }
@@ -75,6 +73,7 @@ public class Boot : MonoBehaviour
         // Dịch vụ chạy xuyên scene: báo phòng lên server + nhận lời mời
         GameObject svc = new GameObject("LauncherServices");
         DontDestroyOnLoad(svc);
+        svc.AddComponent<NetClient>();
         svc.AddComponent<RoomReporter>();
         svc.AddComponent<InviteListener>();
         svc.AddComponent<ServerHeartbeat>();
@@ -86,11 +85,16 @@ public class Boot : MonoBehaviour
             return;
         }
 
-        switch (LauncherArgs.Mode)
+        string mode = (LauncherArgs.Mode ?? string.Empty).Trim().ToLowerInvariant();
+        switch (mode)
         {
             case "single": dich = sceneSolo; break;
             case "shop": dich = sceneShop; break;
             case "menu": dich = sceneMenu; break;
+            case "multi":
+            case "multiplayer":
+                dich = sceneNhieuNguoi;
+                break;
             default: dich = sceneNhieuNguoi; break;
         }
 

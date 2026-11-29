@@ -309,6 +309,7 @@ namespace UI
                 udpPort: _netClient.UdpPort,
                 useTls: _netClient.UseTls,
                 certificateThumbprintSha256: _netClient.CertificateThumbprintSha256,
+                gameDirectory: _netClient.GameDirectory,
                 mode: mode,
                 roomId: roomId,
                 onGameExited: () =>

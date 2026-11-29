@@ -1,9 +1,10 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 // API giữ nguyên (đồng bộ) nên ShopManager / SelectManager / VehicleCatalog KHÔNG cần sửa.
-// Chạy từ launcher: đọc từ ServerClient.Cache, ghi thì cập nhật cache ngay rồi gửi lên server.
-// Chạy trong Editor (không launcher): dùng PlayerPrefs như cũ.
+// Chạy từ launcher: đọc/ghi cache của ServerClient và đồng bộ xu lên server khi có thưởng.
+// Chạy không launcher: dùng PlayerPrefs như cũ.
 public static class PlayerInventory
 {
     private const string COINS_KEY = "PlayerCoins";
@@ -12,9 +13,16 @@ public static class PlayerInventory
 
     public static event Action OnChanged;
 
-    private static bool UseServer => LauncherArgs.HasLauncher && ServerClient.Ready;
+    private static bool HasServerCache =>
+        LauncherArgs.HasLauncher && ServerClient.Ready && ServerClient.Cache != null;
 
-    private static string K(string key) => $"{LauncherArgs.User}_{key}";
+    private static string K(string key)
+    {
+        string user = string.IsNullOrWhiteSpace(LauncherArgs.User)
+            ? "player1"
+            : LauncherArgs.User.Trim();
+        return $"{user}_{key}";
+    }
 
     private static void NotifyChanged()
     {
@@ -35,42 +43,79 @@ public static class PlayerInventory
         PlayerPrefs.Save();
     }
 
-    // ---------- helpers cho cache ----------
+    private static List<ItemDto> EnsureServerItems()
+    {
+        if (ServerClient.Cache == null) return null;
+        if (ServerClient.Cache.items == null)
+            ServerClient.Cache.items = new List<ItemDto>();
+        return ServerClient.Cache.items;
+    }
+
     private static ItemDto Find(string category, int index)
     {
-        if (ServerClient.Cache == null || ServerClient.Cache.items == null) return null;
-        foreach (ItemDto it in ServerClient.Cache.items)
-            if (it.category == category && it.itemIndex == index) return it;
+        List<ItemDto> items = EnsureServerItems();
+        if (items == null) return null;
+        foreach (ItemDto it in items)
+        {
+            if (it != null && it.category == category && it.itemIndex == index)
+                return it;
+        }
         return null;
     }
 
     // ---------- COINS ----------
     public static int GetCoins()
     {
-        if (UseServer) return ServerClient.Cache.coins;
         EnsureInitialized();
-        return PlayerPrefs.GetInt(K(COINS_KEY), 100);
+        int localCoins = Mathf.Max(0, PlayerPrefs.GetInt(K(COINS_KEY), 100));
+
+        if (LauncherArgs.HasLauncher)
+        {
+            if (ServerClient.Ready && ServerClient.Cache != null)
+            {
+                int serverCoins = Mathf.Max(0, ServerClient.Cache.coins);
+                if (serverCoins == 0 && localCoins > 0)
+                {
+                    ServerClient.Cache.coins = localCoins;
+                    return localCoins;
+                }
+                return serverCoins;
+            }
+
+            if (ServerClient.Cache != null && ServerClient.Cache.coins > 0)
+                return Mathf.Max(localCoins, ServerClient.Cache.coins);
+
+            return localCoins;
+        }
+
+        return localCoins;
     }
 
     public static void SetCoins(int amount)
     {
         amount = Mathf.Max(0, amount);
-        if (UseServer)
-        {
-            int delta = amount - ServerClient.Cache.coins;
-            if (delta == 0) return;
-            if (delta > 0)
-            {
-                Debug.LogWarning("[PlayerInventory] Positive client coin updates are disabled; the server must validate match rewards.");
-                return;
-            }
+        EnsureInitialized();
+
+        PlayerPrefs.SetInt(K(COINS_KEY), amount);
+        PlayerPrefs.Save();
+
+        if (LauncherArgs.HasLauncher && ServerClient.Cache != null)
             ServerClient.Cache.coins = amount;
-            NotifyChanged();
-            ServerClient.Fire(new Req { command = "CAPNHATXU", coinsDelta = delta, requestId = Guid.NewGuid().ToString("N") });
-            return;
+
+        NotifyChanged();
+    }
+
+    public static void ApplyServerCoins(int amount)
+    {
+        amount = Mathf.Max(0, amount);
+        EnsureInitialized();
+
+        if (LauncherArgs.HasLauncher)
+        {
+            if (ServerClient.Cache != null)
+                ServerClient.Cache.coins = amount;
         }
 
-        EnsureInitialized();
         PlayerPrefs.SetInt(K(COINS_KEY), amount);
         PlayerPrefs.Save();
         NotifyChanged();
@@ -79,44 +124,85 @@ public static class PlayerInventory
     public static void AddCoins(int amount)
     {
         if (amount == 0) return;
-        if (UseServer)
+        EnsureInitialized();
+
+        int current = GetCoins();
+        int nextCoins = Mathf.Max(0, current + amount);
+
+        PlayerPrefs.SetInt(K(COINS_KEY), nextCoins);
+        PlayerPrefs.Save();
+
+        if (LauncherArgs.HasLauncher)
         {
+            if (ServerClient.Cache != null)
+                ServerClient.Cache.coins = nextCoins;
+
             if (amount > 0)
             {
-                Debug.LogWarning("[PlayerInventory] Client coin rewards are disabled until the server validates the match result.");
-                return;
+                if (ServerClient.Ready)
+                {
+                    ServerClient.Fire(new Req
+                    {
+                        command = "ADD_COINS",
+                        price = amount,
+                        requestId = Guid.NewGuid().ToString("N")
+                    });
+                }
+                else
+                {
+                    Debug.LogWarning("[PlayerInventory] ServerClient not ready when adding coins; saved locally to cache/PlayerPrefs.");
+                }
             }
-            ServerClient.Cache.coins = Mathf.Max(0, ServerClient.Cache.coins + amount);
-            NotifyChanged();
-            ServerClient.Fire(new Req { command = "CAPNHATXU", coinsDelta = amount, requestId = Guid.NewGuid().ToString("N") });
-            return;
         }
 
-        EnsureInitialized();
-        PlayerPrefs.SetInt(K(COINS_KEY), Mathf.Max(0, GetCoins() + amount));
-        PlayerPrefs.Save();
         NotifyChanged();
     }
 
     // ---------- ITEMS ----------
     public static bool IsUnlocked(string category, int index)
     {
-        if (UseServer) return Find(category, index) != null;
+        if (LauncherArgs.HasLauncher)
+        {
+            if (!HasServerCache) return false;
+            return Find(category, index) != null;
+        }
+
         EnsureInitialized();
         return PlayerPrefs.GetInt(K($"Unlocked_{category}_{index}"), 0) == 1;
     }
 
     public static bool TryBuyItem(string category, int index, int price)
     {
-        if (UseServer)
-        {
-            if (IsUnlocked(category, index)) return false;
-            if (ServerClient.Cache.coins < price) return false;
+        price = Mathf.Max(0, price);
 
-            ServerClient.Cache.coins -= price;
-            ServerClient.Cache.items.Add(new ItemDto { category = category, itemIndex = index, isEquipped = false });
+        if (LauncherArgs.HasLauncher)
+        {
+            if (!HasServerCache)
+            {
+                Debug.LogWarning("[PlayerInventory] Cannot purchase item while server inventory is not ready.");
+                return false;
+            }
+            if (IsUnlocked(category, index)) return false;
+            if (GetCoins() < price) return false;
+
+            List<ItemDto> items = EnsureServerItems();
+            if (items == null) return false;
+
+            int updatedCoins = Mathf.Max(0, GetCoins() - price);
+            ServerClient.Cache.coins = updatedCoins;
+            PlayerPrefs.SetInt(K(COINS_KEY), updatedCoins);
+            PlayerPrefs.Save();
+
+            items.Add(new ItemDto { category = category, itemIndex = index, isEquipped = false });
             NotifyChanged();
-            ServerClient.Fire(new Req { command = "MUAHANG", category = category, itemIndex = index, price = price, requestId = Guid.NewGuid().ToString("N") });
+            ServerClient.Fire(new Req
+            {
+                command = "MUAHANG",
+                category = category,
+                itemIndex = index,
+                price = price,
+                requestId = Guid.NewGuid().ToString("N")
+            });
             return true;
         }
 
@@ -135,11 +221,15 @@ public static class PlayerInventory
 
     public static int GetEquippedIndex(string category)
     {
-        if (UseServer)
+        if (LauncherArgs.HasLauncher)
         {
-            if (ServerClient.Cache == null || ServerClient.Cache.items == null) return 0;
-            foreach (ItemDto it in ServerClient.Cache.items)
-                if (it.category == category && it.isEquipped) return it.itemIndex;
+            List<ItemDto> items = EnsureServerItems();
+            if (items == null) return 0;
+            foreach (ItemDto it in items)
+            {
+                if (it != null && it.category == category && it.isEquipped)
+                    return it.itemIndex;
+            }
             return 0;
         }
 
@@ -149,13 +239,31 @@ public static class PlayerInventory
 
     public static void SetEquippedIndex(string category, int index)
     {
-        if (UseServer)
+        if (LauncherArgs.HasLauncher)
         {
+            if (!HasServerCache)
+            {
+                Debug.LogWarning("[PlayerInventory] Cannot equip item while server inventory is not ready.");
+                return;
+            }
             if (Find(category, index) == null) return;
-            foreach (ItemDto it in ServerClient.Cache.items)
-                if (it.category == category) it.isEquipped = it.itemIndex == index;
+
+            List<ItemDto> items = EnsureServerItems();
+            if (items == null) return;
+
+            foreach (ItemDto it in items)
+            {
+                if (it != null && it.category == category)
+                    it.isEquipped = it.itemIndex == index;
+            }
             NotifyChanged();
-            ServerClient.Fire(new Req { command = "TRANGBI", category = category, itemIndex = index, requestId = Guid.NewGuid().ToString("N") });
+            ServerClient.Fire(new Req
+            {
+                command = "TRANGBI",
+                category = category,
+                itemIndex = index,
+                requestId = Guid.NewGuid().ToString("N")
+            });
             return;
         }
 
@@ -168,8 +276,11 @@ public static class PlayerInventory
     // ---------- MAP ----------
     public static string GetSelectedMap()
     {
-        if (UseServer)
+        if (LauncherArgs.HasLauncher)
         {
+            if (!HasServerCache)
+                return SceneNames.NormalizeMap(SceneNames.DefaultMap);
+
             string serverMap = ServerClient.Cache.selectedMap;
             string normalized = SceneNames.NormalizeMap(serverMap);
             if (!string.Equals(serverMap, normalized, StringComparison.Ordinal))
@@ -201,11 +312,21 @@ public static class PlayerInventory
         }
         sceneName = SceneNames.NormalizeMap(sceneName);
 
-        if (UseServer)
+        if (LauncherArgs.HasLauncher)
         {
+            if (!HasServerCache)
+            {
+                Debug.LogWarning("[PlayerInventory] Cannot change selected map while server inventory is not ready.");
+                return;
+            }
             ServerClient.Cache.selectedMap = sceneName;
             NotifyChanged();
-            ServerClient.Fire(new Req { command = "CHONMAP", mapName = sceneName, requestId = Guid.NewGuid().ToString("N") });
+            ServerClient.Fire(new Req
+            {
+                command = "CHONMAP",
+                mapName = sceneName,
+                requestId = Guid.NewGuid().ToString("N")
+            });
             return;
         }
 

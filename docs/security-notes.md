@@ -5,10 +5,13 @@
 - TCP Server và client dùng frame JSON UTF-8 có length-prefix 4 byte big-endian;
   giới hạn frame 64 KiB. Server đọc đủ header/body, từ chối length sai/truncated;
   Unity client được đồng bộ cùng giới hạn.
-- Server xử lý I/O bất đồng bộ, giới hạn 128 session; sau Ctrl+C đóng socket và
-  chờ session hoàn tất cleanup. Idle request timeout 75 giây; TLS handshake
-  timeout 10 giây. Launcher timeout 12 giây, Unity timeout 8 giây.
-- Launcher/Unity gửi `PING` mỗi 20 giây khi có phiên đăng nhập; server chỉ trả
+- Server xử lý I/O bất đồng bộ, giới hạn 128 session và tối đa 16 session đồng
+  thời trên mỗi IP (IPv4-mapped IPv6 được chuẩn hóa); sau Ctrl+C đóng socket và
+  chờ session hoàn tất cleanup. Session request-read timeout 10 giây; TLS
+  handshake timeout 10 giây. Launcher có deadline 10 giây cho toàn bộ lệnh
+  (gồm chờ khóa, connect/TLS, xác thực lại token và nhận phản hồi); Unity timeout
+  8 giây.
+- Launcher gửi `PING` mỗi 2 giây khi có phiên đăng nhập; server chỉ trả
   `PONG` cho session đã xác thực. TCP keep-alive bật ở cả client và server.
 - Mật khẩu DB lưu bằng PBKDF2-HMAC-SHA256 với salt ngẫu nhiên 16 byte và
   600.000 vòng; so sánh hash constant-time. Mật khẩu vẫn đi trong body request
@@ -19,14 +22,19 @@
   tiến trình cùng user/debugger hoặc công cụ quản trị đọc, nên đây không phải
   ranh giới bảo vệ chống local administrator.
 - OTP là 6 chữ số, hash/salt bằng PBKDF2-HMAC-SHA256 120.000 vòng, hết hạn sau
-  10 phút, tối đa 5 lần thử, single-use và có cooldown 60 giây. SQL transaction
+  60 giây, tối đa 5 lần thử, single-use và có cooldown 60 giây. Worker bỏ qua
+  email job nếu mã đã hết hạn trước khi gửi. SQL transaction
   với row lock bảo vệ consume khỏi dùng lại đồng thời. Response gửi mã giữ
   thông tin tài khoản ở mức tổng quát.
-- Đăng nhập giới hạn 5 lần theo cặp account/IP trong cửa sổ 15 phút; khóa 15
+- Đăng nhập giới hạn 5 lần theo cặp account/IP trong cửa sổ 5 phút; khóa 5
   phút, hash key trước khi lưu trong SQL và xóa trạng thái khi đăng nhập thành
   công. Trạng thái sống qua restart và dùng chung giữa các server đọc cùng DB;
   chưa có giới hạn theo account trên nhiều IP hoặc toàn cục theo IP, nên chưa
   chống được password spraying/distributed brute force.
+- Coin là dữ liệu server-owned: server từ chối mọi lệnh `CAPNHATXU` từ client,
+  phần thưởng chỉ do server cấp qua luồng kết quả hợp lệ. Giá mua xe lấy từ
+  bảng giá theo index ở server; giá client không được tin cậy. Thay đổi catalog
+  cần cập nhật và kiểm tra bảng giá server tương ứng.
 - Cooldown gửi OTP 60 giây gắn với khóa định danh username/email; chưa có
   quota gửi theo IP/toàn hệ thống. Cần theo dõi chi phí/abuse SMTP và bổ sung
   giới hạn phân tán trước khi mở rộng ra nhiều instance.
@@ -38,7 +46,7 @@
 ## TLS fail-closed
 
 `DANTOPHONG_USE_TLS` mặc định `true`; client TLS bắt buộc có thumbprint SHA-256
-64 ký tự hex trong `server.json` (`certificateThumbprintSha256`), tính trên DER
+64 ký tự hex trong `launcher.json` (`certificateThumbprintSha256`), tính trên DER
 của leaf certificate. Launcher chuyển pin public sang Unity qua environment
 của tiến trình con, không đưa vào command line. SslStream vẫn kiểm hostname và
 thời hạn certificate; chỉ chain có lỗi duy nhất `UntrustedRoot` mới được chấp
@@ -76,3 +84,21 @@ Không có thư viện mạng bên thứ ba trong cây mã nguồn. Đường TC
 server-push stream nhưng mô phỏng chuyển động còn đơn giản, spectator và
 reconnect bền vững chưa có, và chưa kiểm chứng vật lý đường đua. Đây là giới
 hạn chức năng đã biết, không phải PASS.
+
+## UDP và AWS — giới hạn hiện tại
+
+UDP movement hiện dùng session ID ngẫu nhiên cấp trong TCP/TLS, kiểm source IP,
+sequence, bounds và rate; packet không mã hóa và không có MAC/chữ ký mật mã.
+Các kiểm tra này không chống được client sửa đổi hoặc giả mạo ở mức mật mã.
+Không phát biểu rằng UDP được HMAC bảo vệ dựa trên các log của build cũ.
+Server vẫn nhận position do client cung cấp, vì vậy kinematics chưa phải physics
+authoritative. Chỉ mở TCP/UDP 9000 cho tester `/32` đã được duyệt và không mở
+1433 tới client/Internet.
+
+Snapshot AWS read-only gần nhất ngày 2026-11-28 ghi nhận EC2 `running`, RDS
+`available` với `PubliclyAccessible=True`, TCP/TLS 9000 reachable, EC2 ingress
+TCP 9000 từ một `/32` và không có UDP 9000 ingress; RDS ingress 1433 có
+tester `/32`. SSH host key/SSM/service listener chưa được xác minh. Đây không
+phải test đăng nhập, DB production, GUI hoặc gameplay. GĐ7 không thay đổi AWS
+hay production DB; xem [demo runbook](demo-runbook.md) trước mọi thao tác được
+duyệt. Dừng EC2 trước RDS.

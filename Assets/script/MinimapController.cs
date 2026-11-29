@@ -1,6 +1,10 @@
 using UnityEngine;
 using UnityEngine.UI;
 
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
+
 [RequireComponent(typeof(Camera))]
 public class MinimapController : MonoBehaviour
 {
@@ -31,19 +35,16 @@ public class MinimapController : MonoBehaviour
     private float thoiDiemTimXe;
     private float zoomMacDinh;
 
+    private float MinZoom => Mathf.Min(zoomNhoNhat, zoomLonNhat);
+    private float MaxZoom => Mathf.Max(zoomNhoNhat, zoomLonNhat);
+
     private void Awake()
     {
         if (minimapCam == null)
             minimapCam = GetComponent<Camera>();
 
         zoomMacDinh = mucZoomHienTai;
-
-        mucZoomHienTai = Mathf.Clamp(
-            mucZoomHienTai,
-            zoomNhoNhat,
-            zoomLonNhat
-        );
-
+        mucZoomHienTai = Mathf.Clamp(mucZoomHienTai, MinZoom, MaxZoom);
         zoomMucTieu = mucZoomHienTai;
         ApDungZoomNgay();
     }
@@ -129,27 +130,62 @@ public class MinimapController : MonoBehaviour
         CapNhatNgayNeuCan();
     }
 
+    private static float LayCuonChuotY()
+    {
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        return Mouse.current != null ? Mouse.current.scroll.ReadValue().y / 120f : 0f;
+#elif ENABLE_INPUT_SYSTEM
+        float newScroll = Mouse.current != null ? Mouse.current.scroll.ReadValue().y / 120f : 0f;
+        return Mathf.Abs(newScroll) > 0.0001f ? newScroll : Input.mouseScrollDelta.y;
+#else
+        return Input.mouseScrollDelta.y;
+#endif
+    }
+
+    private static bool GiuPhimZoomIn()
+    {
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        var kb = Keyboard.current;
+        return kb != null && (kb.equalsKey.isPressed || kb.numpadPlusKey.isPressed || kb.zKey.isPressed);
+#elif ENABLE_INPUT_SYSTEM
+        var kb = Keyboard.current;
+        bool newPressed = kb != null && (kb.equalsKey.isPressed || kb.numpadPlusKey.isPressed || kb.zKey.isPressed);
+        return newPressed || Input.GetKey(KeyCode.Equals) || Input.GetKey(KeyCode.KeypadPlus) || Input.GetKey(KeyCode.Z);
+#else
+        return Input.GetKey(KeyCode.Equals) || Input.GetKey(KeyCode.KeypadPlus) || Input.GetKey(KeyCode.Z);
+#endif
+    }
+
+    private static bool GiuPhimZoomOut()
+    {
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        var kb = Keyboard.current;
+        return kb != null && (kb.minusKey.isPressed || kb.numpadMinusKey.isPressed || kb.xKey.isPressed);
+#elif ENABLE_INPUT_SYSTEM
+        var kb = Keyboard.current;
+        bool newPressed = kb != null && (kb.minusKey.isPressed || kb.numpadMinusKey.isPressed || kb.xKey.isPressed);
+        return newPressed || Input.GetKey(KeyCode.Minus) || Input.GetKey(KeyCode.KeypadMinus) || Input.GetKey(KeyCode.X);
+#else
+        return Input.GetKey(KeyCode.Minus) || Input.GetKey(KeyCode.KeypadMinus) || Input.GetKey(KeyCode.X);
+#endif
+    }
+
     private void XuLyZoomPhim()
     {
-        float cuonChuot = Input.mouseScrollDelta.y;
-
-        if (cuonChuot != 0f)
+        float cuonChuot = LayCuonChuotY();
+        if (Mathf.Abs(cuonChuot) > 0.0001f)
         {
             zoomMucTieu -= cuonChuot * 5f;
             GioiHanZoom();
         }
 
-        if (Input.GetKey(KeyCode.Equals) ||
-            Input.GetKey(KeyCode.KeypadPlus) ||
-            Input.GetKey(KeyCode.Z))
+        if (GiuPhimZoomIn())
         {
             zoomMucTieu -= tocDoZoomPhim * Time.unscaledDeltaTime;
             GioiHanZoom();
         }
 
-        if (Input.GetKey(KeyCode.Minus) ||
-            Input.GetKey(KeyCode.KeypadMinus) ||
-            Input.GetKey(KeyCode.X))
+        if (GiuPhimZoomOut())
         {
             zoomMucTieu += tocDoZoomPhim * Time.unscaledDeltaTime;
             GioiHanZoom();
@@ -182,11 +218,7 @@ public class MinimapController : MonoBehaviour
         if (minimapCam == null)
             return;
 
-        mucZoomHienTai = Mathf.Clamp(
-            mucZoomHienTai,
-            zoomNhoNhat,
-            zoomLonNhat
-        );
+        mucZoomHienTai = Mathf.Clamp(mucZoomHienTai, MinZoom, MaxZoom);
 
         if (minimapCam.orthographic)
             minimapCam.orthographicSize = mucZoomHienTai;
@@ -205,11 +237,7 @@ public class MinimapController : MonoBehaviour
 
     private void GioiHanZoom()
     {
-        zoomMucTieu = Mathf.Clamp(
-            zoomMucTieu,
-            zoomNhoNhat,
-            zoomLonNhat
-        );
+        zoomMucTieu = Mathf.Clamp(zoomMucTieu, MinZoom, MaxZoom);
     }
 
     public void TimXeCuaMinh()
@@ -217,10 +245,15 @@ public class MinimapController : MonoBehaviour
         if (targetXeCuaMinh != null)
             return;
 
-        scooter[] tatCaXe = FindObjectsByType<scooter>(
-            FindObjectsSortMode.None
-        );
+        GameObject xeCuaToi = GameObject.Find("XE_CUA_TOI");
+        if (xeCuaToi != null)
+        {
+            targetXeCuaMinh = xeCuaToi.transform;
+            Debug.Log("[Minimap] Đã tìm thấy xe của người chơi.");
+            return;
+        }
 
+        scooter[] tatCaXe = FindObjectsByType<scooter>(FindObjectsSortMode.None);
         foreach (scooter xe in tatCaXe)
         {
             if (xe == null)
@@ -238,11 +271,7 @@ public class MinimapController : MonoBehaviour
 
     public void ResetZoom()
     {
-        zoomMucTieu = Mathf.Clamp(
-            zoomMacDinh,
-            zoomNhoNhat,
-            zoomLonNhat
-        );
+        zoomMucTieu = Mathf.Clamp(zoomMacDinh, MinZoom, MaxZoom);
 
         if (!zoomMuot)
         {

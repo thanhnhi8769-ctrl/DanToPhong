@@ -39,14 +39,15 @@ silence them as part of this verification.
 
    ```powershell
    dotnet publish .\UI\UI\UI.csproj -c Release -r win-x64 --self-contained false -o .\LauncherRelease
-   Copy-Item .\deploy\client\server.json.example .\LauncherRelease\server.json
+   Copy-Item .\deploy\client\launcher.json.example .\LauncherRelease\launcher.json
    ```
 
-   Edit the ignored `LauncherRelease\server.json`: set `host` to `localhost`,
+   Edit the ignored `LauncherRelease\launcher.json`: set `host` to `localhost`,
    `port` to `19000`, `useTls` to `true`, and
-   `certificateThumbprintSha256` to the pin printed by the server script. Place
-   the Unity player at `LauncherRelease\Game\DanToPhong.exe` or use the
-   documented `BuildGame36` layout.
+   `certificateThumbprintSha256` to the pin printed by the server script.
+   Set `udpPort` to the approved local test port and `gameDirectory` to the
+   folder containing `DanToPhong.exe` (normally `Game` beside the Launcher).
+   No alternate folder is guessed.
 4. Start two Launcher processes and sign in using two different disposable
    test accounts. If registration is needed, observe delivery at
    `http://localhost:5000` and record only sanitized evidence. Try one correct,
@@ -92,10 +93,12 @@ silence them as part of this verification.
   This session did neither.
 - AWS is a separate approved task. Before any action, check current Free Tier,
   pricing, resource state, and owner approval; then follow
-  [docs/demo-runbook.md](demo-runbook.md). Do not open 1433 publicly; restrict
-  temporary TCP 9000 ingress to a verified `/32`, and shut down in the order
-  EC2 then RDS.
+  [docs/demo-runbook.md](demo-runbook.md). Do not open 1433 publicly; only with
+  separate approval, restrict temporary TCP and UDP 9000 ingress to verified
+  `/32` sources, then shut down EC2 before RDS and remove those exact rules.
 
-The latest read-only snapshot found EC2 and RDS stopped, and RDS flagged
-`PubliclyAccessible=True`; see the canonical report. Do not start resources
-until cost/Free Tier and explicit owner approval are confirmed.
+The latest recorded read-only snapshot found EC2 `running` and RDS `available`,
+with RDS `PubliclyAccessible=True`; TCP/TLS 9000 was reachable but the remote
+service and DB health were not verified. See the canonical report. Do not
+change AWS resources until cost/Free Tier and explicit owner approval are
+confirmed.

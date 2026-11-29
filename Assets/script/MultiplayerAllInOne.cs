@@ -2,6 +2,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
@@ -12,6 +13,8 @@ public class MultiplayerAllInOne : MonoBehaviour
 {
     private const int MAX_MESSAGES = 40;
     private const float CHAT_POLL_INTERVAL = 1f;
+    private const int MIC_SAMPLE_RATE = 16000;
+    private const int MIC_CLIP_SECONDS = 10;
 
     public static bool DangGoChat { get; private set; }
 
@@ -19,6 +22,8 @@ public class MultiplayerAllInOne : MonoBehaviour
     public Font customFont;
     [Tooltip("Bật: vừa vào scene game là mở sẵn khung chat luôn.")]
     public bool moSanKhungChatKhiVaoGame = true;
+    [Tooltip("Bật: nghe lại tiếng mic thu được trên máy của bạn (loopback).")]
+    public bool ngheLaiMicTaiMay = true;
 
     [Header("UI - Runtime")]
     private Canvas canvas;
@@ -42,13 +47,20 @@ public class MultiplayerAllInOne : MonoBehaviour
     private Texture2D roundedTexture;
 
     private string trangThaiCuoi;
+    private string phongCuoi = string.Empty;
     private bool scrollDirty = false;
     private bool historyDirty = false;
     private float nextChatPoll;
     private bool pollingChat;
+    private bool sendingChat;
     private long lastChatMessageId;
 
+    private bool micDangBat = false;
+    private string tenMicDangDung = null;
+    private AudioSource micAudioSource;
+
     private readonly Color hudGray = new Color(0.15f, 0.15f, 0.15f, 0.85f);
+    private readonly Color micActiveColor = new Color(0.12f, 0.58f, 0.28f, 0.92f);
     private readonly Color hudPanel = new Color(0.08f, 0.08f, 0.10f, 0.94f);
     private readonly Color hudHeader = new Color(0.18f, 0.18f, 0.22f, 1f);
     private readonly Color hudInput = new Color(0.04f, 0.04f, 0.05f, 0.95f);
@@ -100,17 +112,39 @@ public class MultiplayerAllInOne : MonoBehaviour
 
         roundedSprite = TaoSpriteBoGoc(64, 14);
 
+        micAudioSource = gameObject.AddComponent<AudioSource>();
+        micAudioSource.loop = true;
+        micAudioSource.playOnAwake = false;
+
         TaoEventSystem();
         TaoCanvas();
+        phongCuoi = LauncherArgs.Room ?? string.Empty;
         CapNhatTrangThaiPhong();
         CapNhatNutMic();
 
-        ThemTinNhanHeThong("Hệ thống Chat đã sẵn sàng!");
+        ThemTinNhanHeThong("Hệ thống Chat & Mic đã sẵn sàng!");
+    }
+
+    private void OnEnable()
+    {
+        TcpGameplaySync.PlayerDisconnected += HandlePlayerDisconnected;
     }
 
     private void OnDisable()
     {
+        TcpGameplaySync.PlayerDisconnected -= HandlePlayerDisconnected;
         DangGoChat = false;
+        TatMic();
+    }
+
+    private void HandlePlayerDisconnected(string eventType, string username)
+    {
+        if (this == null) return;
+        string ten = string.IsNullOrWhiteSpace(username) ? "Một người chơi" : username.Trim();
+        string loai = string.Equals(eventType, "PLAYER_LEFT", System.StringComparison.OrdinalIgnoreCase)
+            ? "đã rời phòng."
+            : "đã mất kết nối.";
+        ThemTinNhanHeThong($"{ten} {loai}");
     }
 
     private static bool NhanPhimEnter()
@@ -118,6 +152,11 @@ public class MultiplayerAllInOne : MonoBehaviour
 #if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
         var kb = Keyboard.current;
         return kb != null && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame);
+#elif ENABLE_INPUT_SYSTEM
+        var kb = Keyboard.current;
+        bool newInput = kb != null && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame);
+        bool oldInput = Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter);
+        return newInput || oldInput;
 #else
         return Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter);
 #endif
@@ -125,14 +164,22 @@ public class MultiplayerAllInOne : MonoBehaviour
 
     private void Update()
     {
-        if (!pollingChat && Time.unscaledTime >= nextChatPoll && !string.IsNullOrWhiteSpace(LauncherArgs.Room))
+        string phongHienTai = LauncherArgs.Room ?? string.Empty;
+        if (!string.Equals(phongCuoi, phongHienTai, System.StringComparison.Ordinal))
+        {
+            phongCuoi = phongHienTai;
+            lastChatMessageId = 0;
+            nextChatPoll = 0f;
+            CapNhatTrangThaiPhong();
+        }
+
+        if (!pollingChat && Time.unscaledTime >= nextChatPoll && !string.IsNullOrWhiteSpace(phongHienTai))
             PollChatAsync();
 
         bool dangMo = chatPanel != null && chatPanel.activeSelf;
         bool dangGo = dangMo && inputField != null && inputField.isFocused;
         DangGoChat = dangGo;
 
-        // ESC khi đang gõ chat: thoát ô nhập để các phím game / menu dùng lại được
         if (dangGo && InputEscapeUtility.TryConsume())
         {
             ThoatKhoiFocusChat();
@@ -172,7 +219,6 @@ public class MultiplayerAllInOne : MonoBehaviour
         DangGoChat = false;
     }
 
-    // Gom mọi yêu cầu cuộn/đo layout trong frame thành 1 lần duy nhất
     private void LateUpdate()
     {
         if (!scrollDirty || scrollRect == null || chatPanel == null || !chatPanel.activeInHierarchy) return;
@@ -212,20 +258,78 @@ public class MultiplayerAllInOne : MonoBehaviour
 
     private void ToggleMic()
     {
-        ThemTinNhanHeThong("Microphone voice chat is disabled in this build. Audio is not captured or sent; use text chat instead.");
+        if (micDangBat)
+        {
+            TatMic();
+            ThemTinNhanHeThong("Đã tắt MIC.");
+            return;
+        }
+
+        if (Microphone.devices == null || Microphone.devices.Length == 0)
+        {
+            micDangBat = false;
+            CapNhatNutMic();
+            ThemTinNhanHeThong("Không tìm thấy thiết bị microphone nào trên máy.");
+            return;
+        }
+
+        tenMicDangDung = Microphone.devices[0];
+        AudioClip clip = Microphone.Start(tenMicDangDung, true, MIC_CLIP_SECONDS, MIC_SAMPLE_RATE);
+        if (clip == null)
+        {
+            micDangBat = false;
+            CapNhatNutMic();
+            ThemTinNhanHeThong("Không thể mở microphone.");
+            return;
+        }
+
+        micDangBat = true;
+        if (ngheLaiMicTaiMay && micAudioSource != null)
+        {
+            micAudioSource.clip = clip;
+            while (Microphone.GetPosition(tenMicDangDung) <= 0) { }
+            micAudioSource.Play();
+        }
+
+        CapNhatNutMic();
+        ThemTinNhanHeThong($"Đã bật MIC ({tenMicDangDung}).");
+    }
+
+    private void TatMic()
+    {
+        if (!string.IsNullOrEmpty(tenMicDangDung) && Microphone.IsRecording(tenMicDangDung))
+            Microphone.End(tenMicDangDung);
+
+        tenMicDangDung = null;
+        micDangBat = false;
+
+        if (micAudioSource != null)
+        {
+            micAudioSource.Stop();
+            micAudioSource.clip = null;
+        }
+
+        CapNhatNutMic();
     }
 
     private void CapNhatNutMic()
     {
-        if (micText != null) micText.text = TEXT_MIC_OFF;
+        if (micText != null) micText.text = micDangBat ? TEXT_MIC_ON : TEXT_MIC_OFF;
         if (micButton != null)
         {
+            Color targetColor = micDangBat ? micActiveColor : hudGray;
             Image image = micButton.GetComponent<Image>();
-            if (image != null) image.color = hudGray;
+            if (image != null) image.color = targetColor;
+
+            ColorBlock colors = micButton.colors;
+            colors.normalColor = targetColor;
+            colors.highlightedColor = new Color(targetColor.r + 0.12f, targetColor.g + 0.12f, targetColor.b + 0.12f, targetColor.a);
+            colors.pressedColor = new Color(targetColor.r - 0.1f, targetColor.g - 0.1f, targetColor.b - 0.1f, targetColor.a);
+            colors.selectedColor = targetColor;
+            micButton.colors = colors;
         }
     }
 
-    // Chỉ gọi khi có sự kiện phòng (vào / ra / có người vào / ra), không gọi mỗi frame
     private void CapNhatTrangThaiPhong()
     {
         if (roomStatusText == null) return;
@@ -252,7 +356,6 @@ public class MultiplayerAllInOne : MonoBehaviour
         scaler.referenceResolution = new Vector2(1920, 1080);
         scaler.matchWidthOrHeight = 0.5f;
 
-        // Dời sang phải 76px để chừa góc trái dưới cho nút "?" (HelpSystem) cố định ở mọi scene
         TaoNutMic(new Vector2(96, 20));
         TaoNutChat(new Vector2(176, 20));
 
@@ -349,7 +452,7 @@ public class MultiplayerAllInOne : MonoBehaviour
         historyRect.anchorMin = new Vector2(0, 1);
         historyRect.anchorMax = new Vector2(1, 1);
         historyRect.pivot = new Vector2(0.5f, 1);
-        historyRect.anchoredPosition = new Vector2(0, -4);
+        historyRect.anchoredPosition = Vector2.zero;
         historyRect.sizeDelta = new Vector2(0, 0);
 
         historyText = history.GetComponent<Text>();
@@ -389,53 +492,73 @@ public class MultiplayerAllInOne : MonoBehaviour
 
         inputField.onEndEdit.AddListener((text) =>
         {
-            if (NhanPhimEnter())
+            if (NhanPhimEnter() && !string.IsNullOrWhiteSpace(text))
                 GuiTinNhan();
         });
 
         Button sendButton = TaoIconButton("GỬI", new Vector2(-8, 8), new Vector2(55, 38), hudHeader, chatPanel.transform, 13, new Vector2(1, 0));
         sendButton.onClick.AddListener(GuiTinNhan);
 
-        // Chơi 1 người thì không cần mở sẵn khung chat (đỡ che giao diện); có từ 2 người trở lên mới tự mở
-        bool coNhieuNguoi = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
-        chatPanel.SetActive(moSanKhungChatKhiVaoGame && coNhieuNguoi);
+        chatPanel.SetActive(moSanKhungChatKhiVaoGame);
     }
 
     private void GuiTinNhan()
     {
-        if (inputField == null || string.IsNullOrWhiteSpace(inputField.text)) return;
-
-        if (string.IsNullOrWhiteSpace(LauncherArgs.Room))
-        {
-            ThemTinNhanHeThong("Join a TCP room before sending a chat message.");
-            inputField.text = "";
-            FocusOChat();
-            return;
-        }
+        if (sendingChat || inputField == null || string.IsNullOrWhiteSpace(inputField.text)) return;
 
         string msg = inputField.text.Trim();
         if (msg.Length > 120) msg = msg.Substring(0, 120);
         inputField.text = "";
         FocusOChat();
-        SendChatAsync(msg);
+
+        string room = LauncherArgs.Room;
+        if (string.IsNullOrWhiteSpace(room))
+        {
+            string tenHienThi = string.IsNullOrWhiteSpace(LauncherArgs.User) ? "Bạn" : LauncherArgs.User;
+            ThemTinNhan(tenHienThi, msg, false);
+            return;
+        }
+
+        _ = SendChatAsync(room, msg);
     }
 
-    private async void SendChatAsync(string message)
+    private async Task SendChatAsync(string roomId, string message)
     {
+        sendingChat = true;
         try
         {
+            if (!ServerClient.Ready)
+                await ServerClient.ConnectAsync();
+
             Resp response = await ServerClient.CallAsync(new Req
             {
                 command = "CHAT_SEND",
+                roomId = roomId,
                 chatMessage = message
             });
+
+            if (this == null) return;
+
             if (response == null || !response.success)
-                ThemTinNhanHeThong(response != null ? response.message : "Chat send failed.");
+            {
+                string loi = response != null && !string.IsNullOrWhiteSpace(response.message)
+                    ? response.message
+                    : (!string.IsNullOrWhiteSpace(ServerClient.LastConnectionError) ? ServerClient.LastConnectionError : "Chat send failed.");
+                ThemTinNhanHeThong(loi);
+            }
+            else
+            {
+                nextChatPoll = 0f;
+            }
         }
         catch (System.Exception ex)
         {
-            Debug.LogWarning("[TCP chat] " + ex.GetType().Name);
-            ThemTinNhanHeThong("Chat send failed.");
+            Debug.LogWarning("[TCP chat] " + ex.GetType().Name + ": " + ex.Message);
+            if (this != null) ThemTinNhanHeThong("Chat send failed.");
+        }
+        finally
+        {
+            sendingChat = false;
         }
     }
 
@@ -443,23 +566,39 @@ public class MultiplayerAllInOne : MonoBehaviour
     {
         pollingChat = true;
         nextChatPoll = Time.unscaledTime + CHAT_POLL_INTERVAL;
+        string roomId = (LauncherArgs.Room ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(roomId))
+        {
+            pollingChat = false;
+            return;
+        }
+
         try
         {
+            if (!ServerClient.Ready)
+                await ServerClient.ConnectAsync();
+
             Resp response = await ServerClient.CallAsync(new Req
             {
                 command = "CHAT_POLL",
+                roomId = roomId,
                 afterMessageId = lastChatMessageId
             });
-            if (response == null || !response.success || response.chatMessages == null)
+            if (this == null || response == null || !response.success || response.chatMessages == null)
                 return;
 
+            bool coTinMoi = false;
             foreach (RoomChatMessageDto message in response.chatMessages)
             {
                 if (message == null || message.messageId <= lastChatMessageId)
                     continue;
                 lastChatMessageId = message.messageId;
                 ThemTinNhan(message.username, message.message, false);
+                coTinMoi = true;
             }
+
+            if (coTinMoi && chatPanel != null && chatPanel.activeSelf)
+                CapNhatScroll();
         }
         catch (System.Exception ex)
         {
@@ -485,7 +624,6 @@ public class MultiplayerAllInOne : MonoBehaviour
         messages.Add(line);
         if (messages.Count > MAX_MESSAGES) messages.RemoveAt(0);
 
-        // Khung chat đang đóng thì chưa cần dựng lại chữ / layout, đợi lúc mở
         if (chatPanel != null && chatPanel.activeSelf) LamMoiLichSu();
         else historyDirty = true;
 
@@ -610,6 +748,7 @@ public class MultiplayerAllInOne : MonoBehaviour
     private void OnDestroy()
     {
         DangGoChat = false;
+        TatMic();
         if (roundedSprite != null) Destroy(roundedSprite);
         if (roundedTexture != null) Destroy(roundedTexture);
     }

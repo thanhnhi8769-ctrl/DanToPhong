@@ -1,9 +1,9 @@
 using UnityEngine;
 
-// Bật VSync cho mọi scene ngay khi game khởi động: hết hiện tượng xé ngang màn hình (screen tearing).
-// Khi VSync bật, Unity tự khóa FPS theo tần số quét của màn hình nên targetFrameRate không còn tác dụng.
 public static class DisplaySettingsBoot
 {
+    // Tắt VSync (vSyncCount = 0) để Application.targetFrameRate có hiệu lực và khóa FPS ở mức 60.
+    // Nếu muốn chống xé hình (screen tearing) theo tần số màn hình, đổi vSyncCount = 1.
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     private static void Apply()
     {

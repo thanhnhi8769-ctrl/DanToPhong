@@ -39,6 +39,7 @@
 *.env
 **/server.env
 **/server.json
+**/launcher.json
 **/*.pem
 **/*.pfx
 **/*.p12

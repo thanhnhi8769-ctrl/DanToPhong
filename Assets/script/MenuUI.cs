@@ -11,8 +11,27 @@ public class MenuUI : MonoBehaviour
     public string scenePlay = SceneNames.Lobby;
     public string sceneShop = SceneNames.Shop;
 
-    public void Play() { SceneManager.LoadScene(scenePlay); }
-    public void Shop() { SceneManager.LoadScene(sceneShop); }
+    private void Start()
+    {
+        Time.timeScale = 1f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+    }
+
+    public void Play() { ChuyenScene(scenePlay); }
+    public void Shop() { ChuyenScene(sceneShop); }
 
     public void Quit() { DieuHuong.Thoat(); }
+
+    private void ChuyenScene(string tenScene)
+    {
+        Time.timeScale = 1f;
+        if (string.IsNullOrWhiteSpace(tenScene) || !Application.CanStreamedLevelBeLoaded(tenScene))
+        {
+            Debug.LogWarning($"[MenuUI] Scene '{tenScene}' is missing or not in Build Settings.");
+            return;
+        }
+
+        SceneManager.LoadScene(tenScene);
+    }
 }

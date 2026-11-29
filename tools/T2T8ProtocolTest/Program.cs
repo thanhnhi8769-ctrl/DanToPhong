@@ -899,7 +899,15 @@ WHERE s.name='dbo' AND t.name='NguoiDung' AND c.name='SelectedMap';";
             for (int frame = 0; frame < 8; frame++)
             {
                 await Task.WhenAll(probes.Select((probe, index) =>
-                    probe.SendNextAsync(1f, (index - 1.5f) * 0.05f)));
+                {
+                    GamePlayerSnapshotDto start = FindPlayer(before, racers[index].UserId);
+                    return probe.SendNextAsync(
+                        start.PositionX + (frame + 1) * 0.1f,
+                        start.PositionY,
+                        start.PositionZ,
+                        start.RotationY,
+                        1f);
+                }));
                 await Task.Delay(50);
             }
 
@@ -919,9 +927,9 @@ WHERE s.name='dbo' AND t.name='NguoiDung' AND c.name='SelectedMap';";
                 });
             }, TimeSpan.FromSeconds(5));
 
-            if (moved.GamePlayers!.Any(player => player.Sequence != moved.ServerTick))
-                throw new TestFailureException("TCP snapshots did not carry the matching server tick after UDP movement.");
-            log.Write("PASS", "Four authenticated racers sent HMAC-protected, sequenced UDP movement; all four authoritative positions arrived in ordered TCP snapshots.");
+            if (moved.GamePlayers!.Any(player => player.Sequence is < 1 or > ushort.MaxValue))
+                throw new TestFailureException("TCP snapshots did not preserve the clients' uint16 state sequences.");
+            log.Write("PASS", "Four authenticated racers completed UDP HELLO, sent little-endian uint16 STATE packets, and all four positions arrived in ordered TCP snapshots.");
         }
         finally
         {
@@ -1370,19 +1378,14 @@ internal sealed class TestTcpClient : IAsyncDisposable
 
     public async Task<UdpInputProbe> BindUdpAsync(int expectedPort)
     {
-        ResponsePacket response = await SendAsync(new RequestPacket { Command = Commands.GameUdpBind });
+        ResponsePacket response = await SendAsync(new RequestPacket { Command = Commands.GameRoomState });
         if (!response.Success || response.UdpPort != expectedPort ||
-            string.IsNullOrWhiteSpace(response.UdpSessionId) ||
-            string.IsNullOrWhiteSpace(response.UdpKey) ||
-            response.UdpNextSequence == 0)
-            throw new TestFailureException($"Client {Name} did not receive a valid authenticated UDP binding.");
+            response.UdpSessionId is not uint udpSessionId || udpSessionId == 0)
+            throw new TestFailureException($"Client {Name} did not receive its room-scoped UDP session ID.");
 
-        return new UdpInputProbe(
-            IPAddress.Loopback,
-            response.UdpPort,
-            Convert.FromHexString(response.UdpSessionId),
-            Convert.FromBase64String(response.UdpKey),
-            response.UdpNextSequence);
+        var probe = new UdpInputProbe(IPAddress.Loopback, response.UdpPort, udpSessionId);
+        await probe.BindAsync();
+        return probe;
     }
 
     public void SetToken(string token) => Token = token;
@@ -1591,53 +1594,52 @@ internal sealed class GameStreamClient : IAsyncDisposable
 
 internal sealed class UdpInputProbe : IDisposable
 {
-    private const int ContentLength = 42;
     private readonly UdpClient _client = new(AddressFamily.InterNetwork);
     private readonly IPEndPoint _endpoint;
-    private readonly byte[] _sessionId;
-    private readonly byte[] _key;
-    private uint _nextSequence;
+    private readonly uint _sessionId;
+    private ushort _nextSequence;
 
-    public UdpInputProbe(IPAddress address, int port, byte[] sessionId, byte[] key, uint nextSequence)
+    public UdpInputProbe(IPAddress address, int port, uint sessionId)
     {
-        if (sessionId.Length != 16 || key.Length < 32 || nextSequence == 0)
-            throw new ArgumentException("The UDP binding material has an invalid length.");
-
+        if (sessionId == 0)
+            throw new ArgumentOutOfRangeException(nameof(sessionId));
         _endpoint = new IPEndPoint(address, port);
         _sessionId = sessionId;
-        _key = key;
-        _nextSequence = nextSequence;
     }
 
-    public Task SendNextAsync(float throttle, float steer)
+    public async Task BindAsync()
     {
-        uint sequence = _nextSequence;
-        if (sequence == 0)
-            throw new InvalidOperationException("The UDP sequence wrapped and requires a new binding.");
-        _nextSequence = sequence == uint.MaxValue ? 0 : sequence + 1;
-        return SendAsync(sequence, throttle, steer);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(3);
+        while (DateTime.UtcNow < deadline)
+        {
+            byte[] hello = UdpStatePacket.CreateHello(_sessionId, 0);
+            await _client.SendAsync(hello, hello.Length, _endpoint);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+            try
+            {
+                UdpReceiveResult received = await _client.ReceiveAsync(timeout.Token);
+                if (UdpStatePacket.TryParse(received.Buffer, out UdpStatePacket ack) &&
+                    ack.Type == UdpPacketType.HelloAck &&
+                    ack.SessionId == _sessionId)
+                    return;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        throw new TestFailureException("The UDP HELLO handshake timed out after three seconds.");
     }
 
-    private async Task SendAsync(uint sequence, float throttle, float steer)
+    public async Task SendNextAsync(float x, float y, float z, float yaw, float speed)
     {
-        byte[] datagram = new byte[ContentLength + 32];
-        "DTP1"u8.CopyTo(datagram);
-        _sessionId.CopyTo(datagram, 4);
-        BinaryPrimitives.WriteUInt32BigEndian(datagram.AsSpan(20, 4), sequence);
-        BinaryPrimitives.WriteInt64BigEndian(datagram.AsSpan(24, 8), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        BinaryPrimitives.WriteInt32BigEndian(datagram.AsSpan(32, 4), BitConverter.SingleToInt32Bits(throttle));
-        BinaryPrimitives.WriteInt32BigEndian(datagram.AsSpan(36, 4), BitConverter.SingleToInt32Bits(steer));
-        datagram[40] = 0;
-        datagram[41] = 0;
-        HMACSHA256.HashData(_key, datagram.AsSpan(0, ContentLength)).CopyTo(datagram, ContentLength);
+        ushort sequence = unchecked(++_nextSequence);
+        byte[] datagram = UdpStatePacket.CreateState(
+            _sessionId, sequence, x, y, z, yaw, speed, eliminated: false);
         await _client.SendAsync(datagram, datagram.Length, _endpoint);
     }
 
-    public void Dispose()
-    {
-        _client.Dispose();
-        CryptographicOperations.ZeroMemory(_key);
-    }
+    public void Dispose() => _client.Dispose();
 }
 
 internal sealed class TestServer : IAsyncDisposable

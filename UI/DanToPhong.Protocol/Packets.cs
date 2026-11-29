@@ -54,6 +54,10 @@ namespace DanToPhong.Protocol
         public float? Throttle { get; set; }
         public float? Steer { get; set; }
         public bool? Brake { get; set; }
+        public uint? UdpSessionId { get; set; }
+        public int? UdpSequence { get; set; }
+        public float? Speed { get; set; }
+        public bool? IsEliminated { get; set; }
         public int? VehicleIndex { get; set; }
         public int? ClientTick { get; set; }
         public long? ClientTimestampMs { get; set; }
@@ -67,6 +71,7 @@ namespace DanToPhong.Protocol
         public bool Success { get; set; }
         public string Code { get; set; } = ErrorCodes.Ok;
         public string Command { get; set; } = string.Empty;
+        public string? Event { get; set; }
         public string Message { get; set; } = string.Empty;
         public string? Mode { get; set; }
         public string? RoomId { get; set; }
@@ -76,9 +81,7 @@ namespace DanToPhong.Protocol
         // MỚI
         public string? Token { get; set; }
         public int UdpPort { get; set; }
-        public string? UdpSessionId { get; set; }
-        public string? UdpKey { get; set; }
-        public uint UdpNextSequence { get; set; }
+        public uint? UdpSessionId { get; set; }
         public InventoryDto? Inventory { get; set; }
         public string? AvatarBase64 { get; set; }
         public ReviewSummaryDto? ReviewSummary { get; set; }
@@ -88,17 +91,27 @@ namespace DanToPhong.Protocol
         public int PlayerCount { get; set; }
         public int MaxPlayers { get; set; }
         public int SpawnIndex { get; set; }
+        public int Slot { get; set; }
         public bool IsHost { get; set; }
         public bool IsSpectator { get; set; }
         public bool IsReturnedToLobby { get; set; }
         public bool IsRacing { get; set; }
+        public bool IsLoading { get; set; }
         public bool CanStart { get; set; }
         public bool GameFinished { get; set; }
         public int ReadyPlayerCount { get; set; }
         public int UnreadyPlayerCount { get; set; }
+        public int RaceReadyPlayerCount { get; set; }
+        public long StartAtServerMs { get; set; }
         public int? WinnerUserId { get; set; }
         public string? WinnerUsername { get; set; }
+        public int WinnerSlot { get; set; } = -1;
+        public bool ByLastStanding { get; set; }
+        public int Rewards { get; set; }
+        public int Coins { get; set; }
+        public string? ResultMessage { get; set; }
         public string? MapName { get; set; }
+        public string? SceneName { get; set; }
         public long ServerTick { get; set; }
         public long ServerTimestampMs { get; set; }
         public List<GamePlayerSnapshotDto>? GamePlayers { get; set; }
@@ -160,15 +173,20 @@ namespace DanToPhong.Protocol
         public int CurrentPlayers { get; set; }
         public int MaxPlayers { get; set; }
         public bool IsRacing { get; set; }
+        public string MapName { get; set; } = MapNames.Default;
     }
 
     public sealed class RoomPlayerDto
     {
         public int UserId { get; set; }
         public string Username { get; set; } = string.Empty;
+        public string? AvatarPath { get; set; }
         public string SceneName { get; set; } = string.Empty;
+        public int VehicleIndex { get; set; }
+        public int SpawnIndex { get; set; }
         public bool IsHost { get; set; }
         public bool IsReady { get; set; }
+        public bool IsRaceReady { get; set; }
         public bool IsReturnedToLobby { get; set; }
     }
 
@@ -210,6 +228,11 @@ namespace DanToPhong.Protocol
         public string Username { get; set; } = string.Empty;
         public int CheckpointIndex { get; set; }
         public long ServerTimestampMs { get; set; }
+        public int WinnerSlot { get; set; } = -1;
+        public bool ByLastStanding { get; set; }
+        public int Rewards { get; set; }
+        public int Coins { get; set; }
+        public string? ResultMessage { get; set; }
     }
 
     public sealed class RoomChatMessageDto

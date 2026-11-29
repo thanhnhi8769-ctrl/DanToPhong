@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TMPro;
@@ -20,23 +21,34 @@ public class LobbyManager : MonoBehaviour
     public GameObject selectButton;
     public string tenSceneSelect = SceneNames.Select;
 
-    [Header("Copy Code Button")]
+    [Header("Copy Code Button (auto-created if empty)")]
     public GameObject copyButton;
+    public Vector2 viTriNutCopy = new Vector2(-20f, 20f);
+    public Vector2 kichThuocNutCopy = new Vector2(190f, 46f);
+
+    [Header("Room Code Input")]
+    [Tooltip("Tự đổi mã nhập thành chữ HOA (tắt nếu mã phòng của server phân biệt hoa thường)")]
+    public bool maPhongVietHoa = true;
+
+    [Header("Button Effects")]
+    public bool hieuUngNut = true;
+    public Color mauVienNut = new Color(0.15f, 0.95f, 0.5f);
+
+    private const string TEN_NUT_CHON_XE = "SELECT VEHICLE & MAP";
+    private const string TEN_NUT_START = "START GAME";
 
     private bool loadingGame;
     private bool roomActionInProgress;
+    private bool roomStreamStarting;
     private bool canStart;
+    private float nextRoomStreamAttempt;
     private long lastRoomEventId;
     private CancellationTokenSource roomMonitorCts;
-    private GameObject roomActionsRoot;
-    private TMP_Text roomCodeLabel;
-    private GameObject roomRosterRoot;
-    private readonly Dictionary<int, Sprite> roomAvatarSprites = new Dictionary<int, Sprite>();
-    private readonly Dictionary<int, Texture2D> roomAvatarTextures = new Dictionary<int, Texture2D>();
-    private readonly HashSet<int> pendingAvatarRequests = new HashSet<int>();
-    private readonly HashSet<int> requestedAvatarIds = new HashSet<int>();
-    private readonly List<TMP_Text> roomPlayerLabels = new List<TMP_Text>();
-    private readonly List<Image> roomPlayerAvatars = new List<Image>();
+
+    private TMP_Text nhanCopyText;
+    private Resp lastState;
+    private string thongBao = string.Empty;
+    private float hetHanThongBao;
 
     public static void DanhDauCoSanPhongTuVanTruoc()
     {
@@ -45,22 +57,25 @@ public class LobbyManager : MonoBehaviour
     private async void Start()
     {
         Time.timeScale = 1f;
-        CreateRoomActionUi();
-        CreateRoomRosterUi();
-        if (startButton != null)
-            startButton.SetActive(false);
-        if (selectButton != null)
-            selectButton.SetActive(false);
-        if (copyButton != null)
-            copyButton.SetActive(false);
+
+        CauHinhNutSelect();
+        TaoNutCopyNeuChuaCo();
+        CauHinhOnhapMa();
+        if (hieuUngNut)
+            GanHieuUngChoMoiNut();
+
+        if (startButton != null) startButton.SetActive(false);
+        if (selectButton != null) selectButton.SetActive(false);
+        if (copyButton != null) copyButton.SetActive(false);
         SetRoomEntryVisible(true);
 
         if (!ServerClient.Ready && !await ServerClient.ConnectAsync())
         {
-            SetStatus("Cannot connect to the TCP game server.");
+            SetStatus(ConnectionFailureMessage());
             return;
         }
 
+        // Quay về từ màn chọn xe (hoặc từ game): phòng vẫn còn trên server -> hiện lại giao diện trong phòng
         if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
         {
             string requestedRoom = LauncherArgs.Room;
@@ -68,7 +83,7 @@ public class LobbyManager : MonoBehaviour
             if (state != null && state.success)
             {
                 ApplyRoomState(state);
-                if (state.isRacing && !state.isReturnedToLobby)
+                if ((state.isLoading || state.isRacing) && !state.isReturnedToLobby)
                     LoadGame(state);
                 else
                     StartRoomMonitor();
@@ -79,11 +94,26 @@ public class LobbyManager : MonoBehaviour
             return;
         }
 
-        SetStatus("Create a room or enter a room code to join.");
+        SetStatus("Connected! Press CREATE ROOM to get a code, or enter a code to JOIN.");
     }
 
     private void Update()
     {
+        ProcessRoomPushes();
+
+        if (!string.IsNullOrEmpty(thongBao) && Time.unscaledTime > hetHanThongBao)
+        {
+            thongBao = string.Empty;
+            if (lastState != null && !loadingGame)
+                RenderStatus(lastState);
+        }
+
+        if (!loadingGame && !string.IsNullOrWhiteSpace(LauncherArgs.Room) &&
+            !NetClient.GetOrCreate().IsRoomStreamConnected &&
+            !roomStreamStarting && Time.unscaledTime >= nextRoomStreamAttempt)
+        {
+            _ = StartRoomStreamAsync();
+        }
         if (InputEscapeUtility.TryConsume())
         {
             if (HelpSystem.DongNeuDangMo() || MenuLeaderboard.DongNeuDangMo())
@@ -92,6 +122,150 @@ public class LobbyManager : MonoBehaviour
         }
     }
 
+    // =========================================================================
+    // UI SETUP
+    // =========================================================================
+    private void CauHinhNutSelect()
+    {
+        if (selectButton == null) return;
+
+        Button sbtn = selectButton.GetComponent<Button>();
+        if (sbtn == null) sbtn = selectButton.GetComponentInChildren<Button>(true);
+        if (sbtn != null)
+        {
+            sbtn.onClick = new Button.ButtonClickedEvent();
+            sbtn.onClick.AddListener(MoSceneChonXe);
+        }
+    }
+
+    private void CauHinhOnhapMa()
+    {
+        if (roomInput == null) return;
+
+        roomInput.onValueChanged.RemoveAllListeners();
+        if (maPhongVietHoa)
+        {
+            roomInput.onValueChanged.AddListener(giaTri =>
+            {
+                string hoa = giaTri.ToUpperInvariant();
+                if (hoa != giaTri) roomInput.text = hoa;
+            });
+        }
+
+        roomInput.onSubmit.RemoveAllListeners();
+        roomInput.onSubmit.AddListener(_ => JoinRoom());
+    }
+
+    private void GanHieuUngChoMoiNut()
+    {
+        ButtonFx.MauChung = mauVienNut;
+
+        foreach (Button b in FindObjectsByType<Button>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (b.GetComponent<ButtonFx>() == null) b.gameObject.AddComponent<ButtonFx>();
+        }
+    }
+
+    private void TaoNutCopyNeuChuaCo()
+    {
+        if (copyButton != null)
+        {
+            nhanCopyText = copyButton.GetComponentInChildren<TMP_Text>(true);
+            Button btn = copyButton.GetComponent<Button>();
+            if (btn != null)
+            {
+                btn.onClick.RemoveListener(CopyMaPhong);
+                btn.onClick.AddListener(CopyMaPhong);
+            }
+            return;
+        }
+
+        Canvas canvas = statusText != null ? statusText.GetComponentInParent<Canvas>() : null;
+        if (canvas == null) return;
+
+        GameObject obj = new GameObject("CopyRoomButton", typeof(RectTransform), typeof(Image), typeof(Button));
+        obj.transform.SetParent(canvas.transform, false);
+
+        RectTransform rect = obj.GetComponent<RectTransform>();
+        rect.anchorMin = new Vector2(1f, 0f);
+        rect.anchorMax = new Vector2(1f, 0f);
+        rect.pivot = new Vector2(1f, 0f);
+        rect.anchoredPosition = viTriNutCopy;
+        rect.sizeDelta = kichThuocNutCopy;
+
+        Image img = obj.GetComponent<Image>();
+        img.color = new Color(0.1f, 0.6f, 0.8f, 0.95f);
+
+        Button btnMoi = obj.GetComponent<Button>();
+        btnMoi.targetGraphic = img;
+        btnMoi.onClick.AddListener(CopyMaPhong);
+
+        GameObject txtObj = new GameObject("Label", typeof(RectTransform));
+        txtObj.transform.SetParent(obj.transform, false);
+        RectTransform tr = txtObj.GetComponent<RectTransform>();
+        tr.anchorMin = Vector2.zero;
+        tr.anchorMax = Vector2.one;
+        tr.offsetMin = Vector2.zero;
+        tr.offsetMax = Vector2.zero;
+
+        TextMeshProUGUI tmp = txtObj.AddComponent<TextMeshProUGUI>();
+        tmp.text = "COPY CODE";
+        tmp.fontSize = 20;
+        tmp.fontStyle = FontStyles.Bold;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.color = Color.white;
+        tmp.raycastTarget = false;
+
+        nhanCopyText = tmp;
+        copyButton = obj;
+    }
+
+    public void CopyMaPhong()
+    {
+        if (string.IsNullOrWhiteSpace(LauncherArgs.Room)) return;
+
+        GUIUtility.systemCopyBuffer = LauncherArgs.Room;
+
+        if (nhanCopyText != null)
+        {
+            nhanCopyText.text = "COPIED!";
+            CancelInvoke(nameof(DatLaiNhanCopy));
+            Invoke(nameof(DatLaiNhanCopy), 1.5f);
+        }
+    }
+
+    private void DatLaiNhanCopy()
+    {
+        if (nhanCopyText != null) nhanCopyText.text = "COPY CODE";
+    }
+
+    private void SetRoomEntryVisible(bool visible)
+    {
+        if (roomInput != null)
+            roomInput.gameObject.SetActive(visible);
+        if (createButton != null)
+            createButton.SetActive(visible);
+        if (joinButton != null)
+            joinButton.SetActive(visible);
+    }
+
+    private void HienGiaoDienChuaVaoPhong()
+    {
+        if (roomInput != null)
+            roomInput.text = string.Empty;
+        SetRoomEntryVisible(true);
+        if (startButton != null) startButton.SetActive(false);
+        if (copyButton != null) copyButton.SetActive(false);
+        if (selectButton != null) selectButton.SetActive(false);
+
+        canStart = false;
+        lastState = null;
+        thongBao = string.Empty;
+    }
+
+    // =========================================================================
+    // CREATE / JOIN / START / LEAVE
+    // =========================================================================
     public async void CreateRoom()
     {
         if (!TryBeginRoomAction())
@@ -101,6 +275,7 @@ public class LobbyManager : MonoBehaviour
             if (!await EnsureConnected())
                 return;
 
+            SetStatus("Creating room...");
             Resp response = await ServerClient.CallAsync(new Req
             {
                 command = "ROOM_CREATE",
@@ -114,8 +289,7 @@ public class LobbyManager : MonoBehaviour
             }
 
             ApplyRoomState(response);
-            if (copyButton != null)
-                copyButton.SetActive(true);
+            GUIUtility.systemCopyBuffer = LauncherArgs.Room;
             StartRoomMonitor();
         }
         catch (Exception ex)
@@ -132,6 +306,7 @@ public class LobbyManager : MonoBehaviour
     public async void JoinRoom()
     {
         string code = roomInput != null ? roomInput.text.Trim() : string.Empty;
+        if (maPhongVietHoa) code = code.ToUpperInvariant();
         await JoinRoomAsync(code);
     }
 
@@ -142,8 +317,13 @@ public class LobbyManager : MonoBehaviour
         _ = JoinRoomAsync(code);
     }
 
-    private async System.Threading.Tasks.Task JoinRoomAsync(string code)
+    private async Task JoinRoomAsync(string code)
     {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            SetStatus("Please enter a ROOM CODE before pressing JOIN!");
+            return;
+        }
         if (!TryBeginRoomAction())
             return;
         try
@@ -151,6 +331,7 @@ public class LobbyManager : MonoBehaviour
             if (!await EnsureConnected())
                 return;
 
+            SetStatus($"Looking for room {code}...");
             Resp response = await ServerClient.CallAsync(new Req
             {
                 command = "ROOM_JOIN",
@@ -158,17 +339,8 @@ public class LobbyManager : MonoBehaviour
             });
             if (response == null || !response.success)
             {
-                Resp spectate = await ServerClient.CallAsync(new Req
-                {
-                    command = "GAME_SPECTATE",
-                    roomId = code
-                });
-                if (spectate == null || !spectate.success)
-                {
-                    SetStatus(spectate != null ? spectate.message : response != null ? response.message : "Joining room failed.");
-                    return;
-                }
-                response = spectate;
+                SetStatus(response != null ? response.message : "Joining the room failed.");
+                return;
             }
 
             ApplyRoomState(response);
@@ -187,9 +359,15 @@ public class LobbyManager : MonoBehaviour
 
     public async void StartGame()
     {
+        // Logic cũ: chỉ chủ phòng bấm được, và phải chờ mọi người chọn xe xong
         if (!canStart)
         {
-            SetStatus("Start is available after every player returns to the lobby and is ready.");
+            if (lastState != null)
+            {
+                DemDangChonXe(lastState.roomPlayers, out string dangChon);
+                if (!string.IsNullOrEmpty(dangChon))
+                    HienThongBaoTamThoi($"<color=#FFFF00>Cannot start: {dangChon} is still choosing a vehicle...</color>");
+            }
             return;
         }
         if (!TryBeginRoomAction())
@@ -199,10 +377,10 @@ public class LobbyManager : MonoBehaviour
             if (!await EnsureConnected())
                 return;
 
+            SetStatus("Loading the race track...");
             Resp response = await ServerClient.CallAsync(new Req
             {
-                command = "ROOM_START",
-                mapName = PlayerInventory.GetSelectedMap()
+                command = "ROOM_START_GAME"
             });
             if (response == null || !response.success)
             {
@@ -225,31 +403,53 @@ public class LobbyManager : MonoBehaviour
 
     public void MoSceneChonXe()
     {
+        if (string.IsNullOrWhiteSpace(LauncherArgs.Room))
+        {
+            SetStatus("Create or join a room before choosing a vehicle!");
+            return;
+        }
         if (!Application.CanStreamedLevelBeLoaded(tenSceneSelect))
         {
-            SetStatus("Vehicle selection scene is missing from Build Settings.");
+            SetStatus($"Scene '{tenSceneSelect}' is missing. Add it to File > Build Settings!");
             return;
         }
         SceneManager.LoadScene(tenSceneSelect);
     }
 
-    public void CopyMaPhong()
-    {
-        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
-            GUIUtility.systemCopyBuffer = LauncherArgs.Room;
-    }
-
+    // Logic cũ: đang ở trong phòng thì ESC chỉ rời phòng (ở lại lobby); không ở trong phòng thì về menu
     public async void BamNutExit()
     {
         if (!TryBeginRoomAction())
             return;
         try
         {
-            if (!string.IsNullOrWhiteSpace(LauncherArgs.Room) && ServerClient.Ready)
-                await ServerClient.CallAsync(new Req { command = "ROOM_LEAVE" });
-            LauncherArgs.Room = string.Empty;
-            LauncherArgs.RoomMap = string.Empty;
-            if (Application.CanStreamedLevelBeLoaded("menu"))
+            if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
+            {
+                if (ServerClient.Ready)
+                {
+                    SetStatus("Leaving room...");
+                    Resp response = await ServerClient.CallAsync(new Req { command = "ROOM_LEAVE" });
+                    if (response == null || !response.success)
+                    {
+                        SetStatus(response != null ? response.message : "Could not leave the room.");
+                        return;
+                    }
+                }
+
+                StopRoomMonitor();
+                NetClient.GetOrCreate().CloseRoomStream();
+                LauncherArgs.Room = string.Empty;
+                LauncherArgs.RoomMap = string.Empty;
+                LauncherArgs.SpawnIndex = 0;
+                LauncherArgs.IsRoomHost = false;
+                LauncherArgs.IsSpectating = false;
+
+                HienGiaoDienChuaVaoPhong();
+                SetStatus("Left the room. Press CREATE ROOM or enter a code to JOIN.");
+                return;
+            }
+
+            if (Application.CanStreamedLevelBeLoaded(SceneNames.Menu))
                 SceneManager.LoadScene(SceneNames.Menu);
             else
                 Application.Quit();
@@ -265,11 +465,63 @@ public class LobbyManager : MonoBehaviour
         }
     }
 
+    // =========================================================================
+    // ROOM MONITOR / PUSH
+    // =========================================================================
     private void StartRoomMonitor()
     {
         StopRoomMonitor();
+        _ = StartRoomStreamAsync();
         roomMonitorCts = new CancellationTokenSource();
         _ = MonitorRoomAsync(roomMonitorCts);
+    }
+
+    private async Task StartRoomStreamAsync()
+    {
+        if (roomStreamStarting || string.IsNullOrWhiteSpace(LauncherArgs.Room))
+            return;
+
+        roomStreamStarting = true;
+        nextRoomStreamAttempt = Time.unscaledTime + 5f;
+        try
+        {
+            await NetClient.GetOrCreate().StartRoomStreamAsync();
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[TCP lobby] Room push subscription failed: " + ex.GetType().Name);
+            if (!loadingGame && !string.IsNullOrWhiteSpace(LauncherArgs.Room))
+                SetStatus("Room updates are delayed; checking through the control connection.");
+        }
+        finally
+        {
+            roomStreamStarting = false;
+        }
+    }
+
+    private void ProcessRoomPushes()
+    {
+        NetClient netClient = NetClient.GetOrCreate();
+        while (netClient.TryDequeueRoomEvent(out Resp push))
+        {
+            if (push == null)
+                continue;
+
+            if (push.@event == "LOAD_SCENE")
+            {
+                ApplyRoomState(push);
+                LoadGame(push);
+            }
+            else if (push.isLoading)
+            {
+                ApplyRoomState(push);
+                LoadGame(push);
+            }
+            else if (!string.IsNullOrEmpty(push.@event))
+            {
+                ApplyRoomState(push);
+            }
+        }
     }
 
     private async Task MonitorRoomAsync(CancellationTokenSource monitorCts)
@@ -283,13 +535,8 @@ public class LobbyManager : MonoBehaviour
                 if (response != null && response.success)
                 {
                     ApplyRoomState(response);
-                    if (response.isRacing && !response.isReturnedToLobby)
+                    if ((response.isLoading || response.isRacing) && !response.isReturnedToLobby)
                     {
-                        if (!response.isHost)
-                        {
-                            SetStatus("The host started the race. Loading the selected track...");
-                            await Task.Delay(TimeSpan.FromMilliseconds(1400), token);
-                        }
                         LoadGame(response);
                         return;
                     }
@@ -303,7 +550,8 @@ public class LobbyManager : MonoBehaviour
                     SetStatus("Room status could not be refreshed; check the server connection.");
                 }
 
-                await Task.Delay(TimeSpan.FromSeconds(1), token);
+                double giay = NetClient.GetOrCreate().IsRoomStreamConnected ? 4.0 : 1.0;
+                await Task.Delay(TimeSpan.FromSeconds(giay), token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -366,22 +614,29 @@ public class LobbyManager : MonoBehaviour
     private void OnDestroy()
     {
         StopRoomMonitor();
-        foreach (Sprite sprite in roomAvatarSprites.Values)
-            if (sprite != null) Destroy(sprite);
-        foreach (Texture2D texture in roomAvatarTextures.Values)
-            if (texture != null) Destroy(texture);
     }
 
-    private async System.Threading.Tasks.Task<bool> EnsureConnected()
+    private async Task<bool> EnsureConnected()
     {
         if (ServerClient.Ready)
             return true;
         bool connected = await ServerClient.ConnectAsync();
         if (!connected)
-            SetStatus("Cannot connect to the TCP game server.");
+            SetStatus(ConnectionFailureMessage());
         return connected;
     }
 
+    private static string ConnectionFailureMessage()
+    {
+        string detail = ServerClient.LastConnectionError;
+        return string.IsNullOrWhiteSpace(detail)
+            ? "Cannot connect to the TCP game server. Check the configured host, port, TLS certificate pin, and login session."
+            : "Cannot connect to the TCP game server: " + detail;
+    }
+
+    // =========================================================================
+    // ROOM STATE -> UI
+    // =========================================================================
     private void ApplyRoomState(Resp response)
     {
         string previousRoom = LauncherArgs.Room;
@@ -390,46 +645,134 @@ public class LobbyManager : MonoBehaviour
         LauncherArgs.SpawnIndex = response.spawnIndex;
         LauncherArgs.IsRoomHost = response.isHost;
         LauncherArgs.IsSpectating = response.isSpectator;
-        if (!string.Equals(previousRoom, LauncherArgs.Room, StringComparison.OrdinalIgnoreCase))
+
+        bool cungPhong = string.Equals(previousRoom, LauncherArgs.Room, StringComparison.OrdinalIgnoreCase);
+        if (!cungPhong)
             lastRoomEventId = 0;
+
+        // Chủ phòng cũ thoát -> mình lên làm chủ phòng
+        bool vuaLenChuPhong = cungPhong && lastState != null && !lastState.isHost && response.isHost;
 
         if (roomInput != null && !string.IsNullOrWhiteSpace(LauncherArgs.Room))
             roomInput.text = LauncherArgs.Room;
+
         bool inRoom = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
-        canStart = response.canStart;
+        DemDangChonXe(response.roomPlayers, out string dangChon);
+        canStart = inRoom && response.isHost && !response.isLoading && !response.isRacing &&
+                   !response.isSpectator && string.IsNullOrEmpty(dangChon);
+        lastState = response;
+
         if (startButton != null)
-            startButton.SetActive(response.isHost && !response.isRacing);
+            startButton.SetActive(response.isHost && !response.isLoading && !response.isRacing && !response.isSpectator);
         if (selectButton != null)
             selectButton.SetActive(!response.isRacing && !response.isSpectator);
         if (copyButton != null)
             copyButton.SetActive(inRoom);
-        if (roomActionsRoot != null)
-            roomActionsRoot.SetActive(inRoom);
-        if (roomRosterRoot != null)
-            roomRosterRoot.SetActive(inRoom);
-        if (roomCodeLabel != null)
-            roomCodeLabel.text = $"ROOM {LauncherArgs.Room}  |  ID {GetMyPlayerId()}";
-        UpdateRoomRoster(response.roomPlayers);
         SetRoomEntryVisible(!inRoom);
 
-        if (response.isSpectator)
-            SetStatus($"Spectating room {LauncherArgs.Room}.");
-        else if (response.isRacing && response.isReturnedToLobby)
-            SetStatus($"You are back in room {LauncherArgs.Room}. Waiting for all players to return to the lobby.");
-        else if (response.isRacing)
-            SetStatus(response.isHost ? "Race started. Loading the selected track..." : "The host started the race. Joining the track...");
-        else if (response.unreadyPlayerCount > 0)
-            SetStatus($"Room {LauncherArgs.Room}: {response.readyPlayerCount}/{response.playerCount} ready; waiting for {response.unreadyPlayerCount} player(s) to return to the lobby.");
-        else if (response.playerCount < 2)
-            SetStatus($"Room {LauncherArgs.Room}: waiting for at least one more player. Maximum {response.maxPlayers}.");
-        else
-            SetStatus(response.isHost
-                ? $"Room {LauncherArgs.Room}: all {response.playerCount} players are ready. You can start."
-                : $"Room {LauncherArgs.Room}: all players are ready. Waiting for the host to start.");
-        string roomNotice = ConsumeRoomEvent(response.gameEvent);
-        if (!string.IsNullOrEmpty(roomNotice))
-            SetStatus(roomNotice);
+        string notice = ConsumeRoomEvent(response.gameEvent);
+        if (string.IsNullOrEmpty(notice) && vuaLenChuPhong)
+            notice = "<color=#00FFFF>You are the new Host!</color>";
+        if (!string.IsNullOrEmpty(notice))
+        {
+            thongBao = notice;
+            hetHanThongBao = Time.unscaledTime + 3.5f;
+        }
+
+        RenderStatus(response);
         SetRoomButtonsInteractable(!roomActionInProgress);
+    }
+
+    private void HienThongBaoTamThoi(string message)
+    {
+        thongBao = message;
+        hetHanThongBao = Time.unscaledTime + 3.5f;
+        if (lastState != null)
+            RenderStatus(lastState);
+    }
+
+    private void RenderStatus(Resp r)
+    {
+        if (r == null) return;
+
+        StringBuilder sb = new StringBuilder(256);
+        if (!string.IsNullOrEmpty(thongBao))
+            sb.Append(thongBao).Append('\n');
+
+        sb.Append($"ROOM CODE: <color=#00FFFF><b>{LauncherArgs.Room}</b></color> ({r.playerCount}/{r.maxPlayers})\n");
+        sb.Append("Players: ").Append(DanhSachNguoiChoi(r.roomPlayers)).Append('\n');
+
+        if (r.isSpectator)
+        {
+            sb.Append("Spectating this room.");
+        }
+        else if (r.isLoading)
+        {
+            sb.Append("Loading the race track...");
+        }
+        else if (r.isRacing && r.isReturnedToLobby)
+        {
+            sb.Append("You are back in the room lobby. Waiting for all players to return.");
+        }
+        else if (r.isRacing)
+        {
+            sb.Append(r.isHost
+                ? "Race started. Loading the selected track..."
+                : "The host started the race. Joining the track...");
+        }
+        else
+        {
+            int dangChon = DemDangChonXe(r.roomPlayers, out string tenDangChon);
+
+            sb.Append($"In lobby (ready): <b>{r.readyPlayerCount}/{r.playerCount}</b> | In Select (choosing): <b>{dangChon}</b>\n");
+
+            sb.Append(r.isHost
+                ? $"Press {TEN_NUT_CHON_XE} to choose your vehicle + map, send the code to your friends, then press {TEN_NUT_START}!"
+                : $"Press {TEN_NUT_CHON_XE} to choose your vehicle. Waiting for the host to press {TEN_NUT_START}...");
+
+            if (dangChon > 0)
+                sb.Append($"\n<color=#FFD54F>Waiting for {tenDangChon} to finish choosing...</color>");
+        }
+
+        if (statusText != null)
+            statusText.text = sb.ToString();
+        Debug.Log("[TCP lobby] " + sb.ToString().Replace('\n', ' '));
+    }
+    private static string DanhSachNguoiChoi(List<RoomPlayerDto> players)
+    {
+        if (players == null || players.Count == 0) return "-";
+
+        StringBuilder sb = new StringBuilder();
+        foreach (RoomPlayerDto p in players)
+        {
+            if (p == null) continue;
+            if (sb.Length > 0) sb.Append(", ");
+            sb.Append(string.IsNullOrEmpty(p.username) ? "Player" : p.username);
+            if (p.isHost) sb.Append(" (Host)");
+            if (string.Equals(p.username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
+                sb.Append(" (You)");
+        }
+        return sb.ToString();
+    }
+
+    // Ai đang ở màn chọn xe (chưa quay lại lobby)
+    private static int DemDangChonXe(List<RoomPlayerDto> players, out string ten)
+    {
+        StringBuilder sb = new StringBuilder();
+        int dem = 0;
+        if (players != null)
+        {
+            foreach (RoomPlayerDto p in players)
+            {
+                if (p == null) continue;
+                if (!string.Equals(p.sceneName, SceneNames.Select, StringComparison.OrdinalIgnoreCase)) continue;
+                dem++;
+                if (sb.Length > 0) sb.Append(", ");
+                sb.Append(p.username);
+            }
+        }
+        ten = sb.ToString();
+        return dem;
     }
 
     private string ConsumeRoomEvent(GameEventDto roomEvent)
@@ -441,227 +784,25 @@ public class LobbyManager : MonoBehaviour
         switch (roomEvent.type)
         {
             case "PLAYER_JOINED":
-                return $"{roomEvent.username} joined room {LauncherArgs.Room}.";
-            case "PLAYER_LEFT":
-                return $"{roomEvent.username} left room {LauncherArgs.Room}.";
-            case "PLAYER_DISCONNECTED":
-                return $"{roomEvent.username} disconnected from the room.";
+                return $"<color=#00FF00>{roomEvent.username} joined the room!</color>";
             case "PLAYER_RECONNECTED":
-                return $"{roomEvent.username} reconnected to the room.";
+                return $"<color=#00FF00>{roomEvent.username} reconnected to the room.</color>";
+            case "PLAYER_LEFT":
+                return $"<color=#FFFF00>{roomEvent.username} left the room!</color>";
+            case "PLAYER_DISCONNECTED":
+                return $"<color=#FFFF00>{roomEvent.username} disconnected from the room.</color>";
             case "PLAYER_RETURNED_TO_LOBBY":
-                return $"{roomEvent.username} returned to the room lobby.";
+                return $"<color=#00FFFF>{roomEvent.username} returned to the lobby.</color>";
             case "ROOM_RESET":
-                return "All players are back. The room is ready for another match.";
+                return "<color=#00FFFF>All players are back. The room is ready for another match.</color>";
             default:
                 return string.Empty;
         }
     }
 
-    private void SetRoomEntryVisible(bool visible)
-    {
-        if (roomInput != null)
-            roomInput.gameObject.SetActive(visible);
-        if (createButton != null)
-            createButton.SetActive(visible);
-        if (joinButton != null)
-            joinButton.SetActive(visible);
-    }
-
-    private string GetMyPlayerId() =>
-        string.IsNullOrWhiteSpace(LauncherArgs.RacerId) ? LauncherArgs.User : LauncherArgs.RacerId;
-
-    private void CreateRoomActionUi()
-    {
-        Canvas canvas = FindFirstObjectByType<Canvas>();
-        if (canvas == null)
-            return;
-
-        roomActionsRoot = new GameObject("RoomActions", typeof(RectTransform));
-        roomActionsRoot.transform.SetParent(canvas.rootCanvas.transform, false);
-        RectTransform root = roomActionsRoot.GetComponent<RectTransform>();
-        root.anchorMin = root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.anchoredPosition = new Vector2(0f, 340f);
-        root.sizeDelta = new Vector2(960f, 116f);
-
-        GameObject labelObject = new GameObject("RoomAndPlayerId", typeof(RectTransform));
-        labelObject.transform.SetParent(roomActionsRoot.transform, false);
-        RectTransform labelRect = labelObject.GetComponent<RectTransform>();
-        labelRect.anchorMin = labelRect.anchorMax = new Vector2(0.5f, 0.5f);
-        labelRect.anchoredPosition = new Vector2(0f, 34f);
-        labelRect.sizeDelta = new Vector2(920f, 44f);
-        roomCodeLabel = labelObject.AddComponent<TextMeshProUGUI>();
-        roomCodeLabel.fontSize = 24f;
-        roomCodeLabel.fontStyle = FontStyles.Bold;
-        roomCodeLabel.alignment = TextAlignmentOptions.Center;
-        roomCodeLabel.color = Color.white;
-        roomCodeLabel.textWrappingMode = TextWrappingModes.NoWrap;
-        roomCodeLabel.text = $"ROOM {LauncherArgs.Room}  |  ID {GetMyPlayerId()}";
-
-        CreateRoomActionButton("COPY ROOM CODE", new Vector2(-120f, -28f), () =>
-        {
-            CopyMaPhong();
-            SetStatus("Room code copied.");
-        });
-        CreateRoomActionButton("COPY MY ID", new Vector2(120f, -28f), () =>
-        {
-            GUIUtility.systemCopyBuffer = GetMyPlayerId();
-            SetStatus("Your player ID copied.");
-        });
-        roomActionsRoot.SetActive(false);
-    }
-
-    private void CreateRoomActionButton(string label, Vector2 position, UnityEngine.Events.UnityAction onClick)
-    {
-        GameObject buttonObject = new GameObject(label.Replace(' ', '_'), typeof(RectTransform), typeof(Image), typeof(Button));
-        buttonObject.transform.SetParent(roomActionsRoot.transform, false);
-        RectTransform rect = buttonObject.GetComponent<RectTransform>();
-        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
-        rect.anchoredPosition = position;
-        rect.sizeDelta = new Vector2(220f, 48f);
-
-        Image image = buttonObject.GetComponent<Image>();
-        image.color = new Color(0.12f, 0.42f, 0.32f, 0.96f);
-        Button button = buttonObject.GetComponent<Button>();
-        button.targetGraphic = image;
-        button.onClick.AddListener(onClick);
-
-        GameObject textObject = new GameObject("Label", typeof(RectTransform));
-        textObject.transform.SetParent(buttonObject.transform, false);
-        RectTransform textRect = textObject.GetComponent<RectTransform>();
-        textRect.anchorMin = Vector2.zero;
-        textRect.anchorMax = Vector2.one;
-        textRect.offsetMin = textRect.offsetMax = Vector2.zero;
-        TMP_Text text = textObject.AddComponent<TextMeshProUGUI>();
-        text.text = label;
-        text.fontSize = 18f;
-        text.fontStyle = FontStyles.Bold;
-        text.alignment = TextAlignmentOptions.Center;
-        text.color = Color.white;
-        text.raycastTarget = false;
-    }
-
-    private void CreateRoomRosterUi()
-    {
-        Canvas canvas = FindFirstObjectByType<Canvas>();
-        if (canvas == null)
-            return;
-
-        roomRosterRoot = new GameObject("RoomRoster", typeof(RectTransform), typeof(Image));
-        roomRosterRoot.transform.SetParent(canvas.rootCanvas.transform, false);
-        RectTransform root = roomRosterRoot.GetComponent<RectTransform>();
-        root.anchorMin = root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.anchoredPosition = new Vector2(-650f, -70f);
-        root.sizeDelta = new Vector2(340f, 280f);
-        roomRosterRoot.GetComponent<Image>().color = new Color(0.04f, 0.05f, 0.07f, 0.82f);
-
-        TMP_Text title = CreateRosterText(root, "PlayersTitle", "ROOM PLAYERS", 20f, FontStyles.Bold);
-        RectTransform titleRect = title.rectTransform;
-        titleRect.anchorMin = titleRect.anchorMax = new Vector2(0f, 1f);
-        titleRect.pivot = new Vector2(0f, 1f);
-        titleRect.anchoredPosition = new Vector2(18f, -12f);
-        titleRect.sizeDelta = new Vector2(300f, 30f);
-
-        for (int i = 0; i < 4; i++)
-        {
-            GameObject avatarObject = new GameObject("PlayerAvatar" + i, typeof(RectTransform), typeof(Image));
-            avatarObject.transform.SetParent(root.transform, false);
-            RectTransform avatarRect = avatarObject.GetComponent<RectTransform>();
-            avatarRect.anchorMin = avatarRect.anchorMax = new Vector2(0f, 1f);
-            avatarRect.pivot = new Vector2(0f, 1f);
-            avatarRect.anchoredPosition = new Vector2(18f, -50f - i * 52f);
-            avatarRect.sizeDelta = new Vector2(40f, 40f);
-            Image avatar = avatarObject.GetComponent<Image>();
-            avatar.color = new Color(0.3f, 0.34f, 0.4f, 1f);
-            roomPlayerAvatars.Add(avatar);
-
-            TMP_Text label = CreateRosterText(root, "PlayerName" + i, "Waiting...", 17f, FontStyles.Normal);
-            RectTransform labelRect = label.rectTransform;
-            labelRect.anchorMin = labelRect.anchorMax = new Vector2(0f, 1f);
-            labelRect.pivot = new Vector2(0f, 1f);
-            labelRect.anchoredPosition = new Vector2(72f, -50f - i * 52f);
-            labelRect.sizeDelta = new Vector2(250f, 40f);
-            roomPlayerLabels.Add(label);
-        }
-
-        roomRosterRoot.SetActive(false);
-    }
-
-    private static TMP_Text CreateRosterText(Transform parent, string name, string value, float fontSize, FontStyles style)
-    {
-        GameObject textObject = new GameObject(name, typeof(RectTransform));
-        textObject.transform.SetParent(parent, false);
-        TMP_Text text = textObject.AddComponent<TextMeshProUGUI>();
-        text.text = value;
-        text.fontSize = fontSize;
-        text.fontStyle = style;
-        text.color = Color.white;
-        text.alignment = TextAlignmentOptions.MidlineLeft;
-        text.textWrappingMode = TextWrappingModes.NoWrap;
-        text.overflowMode = TextOverflowModes.Ellipsis;
-        text.raycastTarget = false;
-        return text;
-    }
-
-    private void UpdateRoomRoster(List<RoomPlayerDto> players)
-    {
-        for (int i = 0; i < roomPlayerLabels.Count; i++)
-        {
-            bool hasPlayer = players != null && i < players.Count && players[i] != null;
-            roomPlayerLabels[i].gameObject.SetActive(hasPlayer);
-            roomPlayerAvatars[i].gameObject.SetActive(hasPlayer);
-            if (!hasPlayer)
-                continue;
-
-            RoomPlayerDto player = players[i];
-            string role = player.isHost ? "HOST" : "GUEST";
-            string readiness = player.isReturnedToLobby
-                ? "RETURNED TO LOBBY"
-                : player.isReady ? "READY" : $"IN {player.sceneName}";
-            roomPlayerLabels[i].text = $"{player.username}  {role}  ·  {readiness}";
-            if (roomAvatarSprites.TryGetValue(player.userId, out Sprite sprite))
-                roomPlayerAvatars[i].sprite = sprite;
-            else if (requestedAvatarIds.Add(player.userId))
-                _ = LoadRoomAvatarAsync(player.userId);
-        }
-    }
-
-    private async System.Threading.Tasks.Task LoadRoomAvatarAsync(int userId)
-    {
-        pendingAvatarRequests.Add(userId);
-        try
-        {
-            Resp response = await ServerClient.CallAsync(new Req { command = "LAYAVATAR", userId = userId });
-            if (this == null || response == null || !response.success ||
-                string.IsNullOrWhiteSpace(response.avatarBase64))
-                return;
-
-            byte[] bytes = Convert.FromBase64String(response.avatarBase64);
-            Texture2D texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            if (!texture.LoadImage(bytes))
-            {
-                Destroy(texture);
-                return;
-            }
-
-            Sprite sprite = Sprite.Create(texture, new Rect(0f, 0f, texture.width, texture.height), new Vector2(0.5f, 0.5f));
-            roomAvatarTextures[userId] = texture;
-            roomAvatarSprites[userId] = sprite;
-            Resp state = await ServerClient.CallAsync(new Req { command = "ROOM_STATE" });
-            if (state != null && state.success)
-                UpdateRoomRoster(state.roomPlayers);
-        }
-        catch (Exception ex)
-        {
-            Debug.LogWarning("[LobbyManager] Room avatar could not be loaded: " + ex.GetType().Name);
-        }
-        finally
-        {
-            pendingAvatarRequests.Remove(userId);
-        }
-    }
-
+    // =========================================================================
+    // LOAD GAME
+    // =========================================================================
     private void LoadGame(Resp response)
     {
         if (loadingGame)

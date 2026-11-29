@@ -7,20 +7,34 @@ public class PlayerEquipmentSync : MonoBehaviour
 
     private scooter xe;
 
+    private void Awake()
+    {
+        xe = GetComponentInParent<scooter>();
+    }
+
+    private void OnEnable()
+    {
+        ServerClient.DaCapNhat += ApDungXeDaChon;
+        if (xe != null)
+            ApDungXeDaChon();
+    }
+
+    private void OnDisable()
+    {
+        ServerClient.DaCapNhat -= ApDungXeDaChon;
+    }
+
     private void Start()
     {
         ApDungXeDaChon();
     }
 
-    private void OnEnable()
-    {
-        if (xe != null) ApDungXeDaChon();
-    }
-
     public void ApDungXeDaChon()
     {
-        if (xe == null) xe = GetComponentInParent<scooter>();
-        if (xe == null) return;
+        if (xe == null)
+            xe = GetComponentInParent<scooter>();
+        if (xe == null)
+            return;
 
         xe.ApDungMauXe(VehicleCatalog.GetSelectedIndex());
     }

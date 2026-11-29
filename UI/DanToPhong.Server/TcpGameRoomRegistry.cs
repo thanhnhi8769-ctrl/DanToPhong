@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using DanToPhong.Protocol;
 
 namespace DanToPhong.Server
@@ -12,17 +13,22 @@ namespace DanToPhong.Server
         private const double TickSeconds = 0.05;
         private const double InputTimeoutSeconds = 0.5;
         private const double DisconnectGraceSeconds = 120;
+        private const long RaceStartDelayMilliseconds = 3000;
+        private const long FinishProtectionMilliseconds = 1500;
         private const float VehicleCollisionRadius = 0.65f;
         internal const int WinnerRewardCoins = 50;
         private static readonly object Gate = new();
         private static readonly Dictionary<string, GameRoom> Rooms = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<int, string> Membership = new();
+        private static readonly Dictionary<int, HashSet<Channel<ResponsePacket>>> RoomStateSubscribers = new();
         private static readonly char[] RoomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".ToCharArray();
 
-        public static ResponsePacket Create(int userId, string username, RequestPacket request)
+        public static ResponsePacket Create(int userId, string username, RequestPacket request, string? avatarPath = null)
         {
             lock (Gate)
             {
+                if (request.MaxPlayers.HasValue && request.MaxPlayers.Value is < 1 or > 4)
+                    return Failure("maxPlayers must be between 1 and 4.");
                 string mapName = SanitizeMap(request.MapName);
                 if (!RaceTrackCatalog.TryGet(mapName, out RaceTrackCatalog.RaceTrack track))
                     return Failure("The selected race track is unavailable.");
@@ -35,97 +41,262 @@ namespace DanToPhong.Server
                     code = new string(bytes.Select(value => RoomAlphabet[value % RoomAlphabet.Length]).ToArray());
                 } while (Rooms.ContainsKey(code));
 
-                int maxPlayers = Math.Clamp(request.MaxPlayers ?? DefaultMaxPlayers, 2, 4);
-                var room = new GameRoom(code, userId, username, maxPlayers, track);
+                int maxPlayers = request.MaxPlayers ?? DefaultMaxPlayers;
+                var room = new GameRoom(code, userId, username, avatarPath, maxPlayers, track);
                 Rooms.Add(code, room);
                 Membership[userId] = code;
-                RecordEvent(room, "ROOM_CREATED", userId, username, 0);
+                GameEventDto roomEvent = RecordEvent(room, "ROOM_CREATED", userId, username, 0);
+                PublishRoomEvent(room, roomEvent);
+                PublishRoomState(room);
                 return ToResponse(room, userId, "Room created.");
             }
         }
 
-            public static ResponsePacket ReportScene(int userId, string? sceneName, bool isReady)
+        public static ResponsePacket SubmitClientState(
+            int userId,
+            ushort sequence,
+            float x,
+            float y,
+            float z,
+            float yaw,
+            float speed,
+            bool eliminated)
+        {
+            lock (Gate)
             {
-                string scene = (sceneName ?? string.Empty).Trim();
-                if (scene.Length is 0 or > 64 || scene.Any(ch => !char.IsLetterOrDigit(ch) && ch != ' ' && ch != '_' && ch != '-'))
-                    return Failure("Invalid scene name.");
+                if (!TryGetMemberRoom(userId, out GameRoom? room) || !room.IsRacing ||
+                    !room.Players.TryGetValue(userId, out GamePlayer? player))
+                    return Failure("You are not in a running game.");
+                if (!RaceStartReached(room))
+                    return Failure("Race has not reached GO yet.");
+                if (room.IsFinished || player.IsEliminated || player.DisconnectedAt.HasValue)
+                    return Failure("This player cannot submit state in the current race state.");
+                if (!IsFinite(x) || !IsFinite(y) || !IsFinite(z) || !IsFinite(yaw) ||
+                    !IsFinite(speed) || Math.Abs(x) > 10000f || Math.Abs(y) > 10000f ||
+                    Math.Abs(z) > 10000f || Math.Abs(yaw) > 36000f || Math.Abs(speed) > 40f)
+                    return Failure("Invalid game state.");
+                if (player.LastStateSequence >= 0 &&
+                    !UdpStatePacket.IsSequenceNewer(sequence, (ushort)player.LastStateSequence))
+                    return Failure("Stale game state.");
 
-                lock (Gate)
+                DateTime now = DateTime.UtcNow;
+                bool teleported = false;
+                if (player.LastStateSequence >= 0)
                 {
-                    if (!TryGetMemberRoom(userId, out GameRoom? room) ||
-                        !room.Players.TryGetValue(userId, out GamePlayer? player))
-                        return Failure("Join a room before reporting scene state.");
-
-                    player.SceneName = scene;
-                    player.SelectionConfirmed = isReady &&
-                        string.Equals(scene, "SelectScene", StringComparison.OrdinalIgnoreCase);
-                    player.LastSceneReportAt = DateTime.UtcNow;
-                    TryResetRoomForLobby(room);
-                    return ToResponse(room, userId, "Scene state updated.");
+                    double elapsed = Math.Clamp((now - player.LastStateAt).TotalSeconds, 0.05, 2.0);
+                    float maximumDistance = (float)(35d * elapsed + 2d);
+                    float dx = x - player.X;
+                    float dy = y - player.Y;
+                    float dz = z - player.Z;
+                    if (dx * dx + dy * dy + dz * dz > maximumDistance * maximumDistance)
+                    {
+                        teleported = true;
+                        Console.WriteLine($"[GAME] {player.Username} teleport accepted ({Math.Sqrt(dx * dx + dy * dy + dz * dz):F1}m)");
+                    }
                 }
-            }
 
-            public static bool CanInvite(int inviterUserId, int targetUserId, string roomCode)
+                float previousX = teleported ? x : player.X;
+                float previousY = teleported ? y : player.Y;
+                float previousZ = teleported ? z : player.Z;
+                player.X = x;
+                player.Y = y;
+                player.Z = z;
+                player.Yaw = NormalizeAngle(yaw);
+                player.Speed = speed;
+                player.UsesClientState = true;
+                player.LastStateSequence = sequence;
+                player.LastStateAt = now;
+                player.LastInputAt = now;
+
+                if (player.NextCheckpoint < room.Track.Checkpoints.Length &&
+                    CrossedGate(previousX, previousY, previousZ, x, y, z,
+                        room.Track.Checkpoints[player.NextCheckpoint]))
+                {
+                    player.NextCheckpoint++;
+                 
+                    RecordEvent(room, "CHECKPOINT", player.UserId, player.Username, player.NextCheckpoint);
+                    Console.WriteLine($"[GAME] {player.Username} CHECKPOINT {player.NextCheckpoint}/{room.Track.Checkpoints.Length}");
+                }
+
+                if (player.NextCheckpoint == room.Track.Checkpoints.Length &&
+                    CrossedGate(previousX, previousY, previousZ, x, y, z, room.Track.Finish))
+                    player.FinishGateCrossed = true;
+
+                if (eliminated)
+                {
+                    player.IsEliminated = true;
+                    RecordEvent(room, "PLAYER_ELIMINATED", userId, player.Username, player.NextCheckpoint);
+                    ResolveRaceOutcome(room);
+                }
+                else if (player.FinishGateCrossed && FinishProtectionElapsed(room))
+                    FinalizeRace(room, player, byLastStanding: false);
+
+                Simulate(room, now);
+                return ToResponse(room, userId, "Client state accepted.");
+            }
+        }
+
+        public static ResponsePacket ReportScene(int userId, string? sceneName, bool isReady)
+        {
+            string scene = (sceneName ?? string.Empty).Trim();
+            if (scene.Length is 0 or > 64 || scene.Any(ch => !char.IsLetterOrDigit(ch) && ch != ' ' && ch != '_' && ch != '-'))
+                return Failure("Invalid scene name.");
+
+            lock (Gate)
             {
-                lock (Gate)
-                {
-                    return TryGetMemberRoom(inviterUserId, out GameRoom? room) &&
-                        string.Equals(room.Code, NormalizeCode(roomCode), StringComparison.OrdinalIgnoreCase) &&
-                        !room.IsRacing &&
-                        room.Players.Count < room.MaxPlayers &&
-                        !room.Players.ContainsKey(targetUserId);
-                }
-            }
+                if (!TryGetMemberRoom(userId, out GameRoom? room) ||
+                    !room.Players.TryGetValue(userId, out GamePlayer? player))
+                    return Failure("Join a room before reporting scene state.");
 
-            public static bool AreRoommates(int firstUserId, int secondUserId)
+                bool wasReady = IsReady(player);
+                bool isSelectionScene = string.Equals(scene, "SelectScene", StringComparison.OrdinalIgnoreCase);
+                bool selectionConfirmed = isSelectionScene ? isReady : player.SelectionConfirmed;
+                bool changed = !string.Equals(player.SceneName, scene, StringComparison.OrdinalIgnoreCase) ||
+                    player.SelectionConfirmed != selectionConfirmed;
+                player.SceneName = scene;
+                player.SelectionConfirmed = selectionConfirmed;
+                player.LastSceneReportAt = DateTime.UtcNow;
+                changed |= wasReady != IsReady(player);
+                GameEventDto? resetEvent = TryResetRoomForLobby(room);
+                if (resetEvent != null)
+                {
+                    PublishRoomEvent(room, resetEvent);
+                    PublishRoomState(room);
+                }
+                else if (changed)
+                    PublishRoomState(room);
+                return ToResponse(room, userId, "Scene state updated.");
+            }
+        }
+
+        public static bool CanInvite(int inviterUserId, int targetUserId, string roomCode)
+        {
+            lock (Gate)
             {
-                lock (Gate)
-                {
-                    return TryGetMemberRoom(firstUserId, out GameRoom? firstRoom) &&
-                        TryGetMemberRoom(secondUserId, out GameRoom? secondRoom) &&
-                        ReferenceEquals(firstRoom, secondRoom);
-                }
+                return TryGetMemberRoom(inviterUserId, out GameRoom? room) &&
+                    string.Equals(room.Code, NormalizeCode(roomCode), StringComparison.OrdinalIgnoreCase) &&
+                    !room.IsRacing &&
+                    !room.IsLoading &&
+                    room.Players.Count < room.MaxPlayers &&
+                    !room.Players.ContainsKey(targetUserId);
             }
+        }
 
-            public static List<RoomDto> ListRooms()
+        public static bool AreRoommates(int firstUserId, int secondUserId)
+        {
+            lock (Gate)
             {
-                lock (Gate)
-                {
-                    return Rooms.Values
-                        .OrderBy(room => room.IsRacing)
-                        .ThenBy(room => room.Code, StringComparer.OrdinalIgnoreCase)
-                        .Select(room => new RoomDto
-                        {
-                            Code = room.Code,
-                            HostName = room.Players.TryGetValue(room.HostUserId, out GamePlayer? host)
-                                ? host.Username
-                                : "Unknown",
-                            CurrentPlayers = room.Players.Count,
-                            MaxPlayers = room.MaxPlayers,
-                            IsRacing = room.IsRacing
-                        })
-                        .ToList();
-                }
+                return TryGetMemberRoom(firstUserId, out GameRoom? firstRoom) &&
+                    TryGetMemberRoom(secondUserId, out GameRoom? secondRoom) &&
+                    ReferenceEquals(firstRoom, secondRoom);
             }
+        }
 
-        public static ResponsePacket Join(int userId, string username, string roomCode)
+        public static List<RoomDto> ListRooms()
+        {
+            lock (Gate)
+            {
+                return Rooms.Values
+                    .OrderBy(room => room.IsRacing)
+                    .ThenBy(room => room.Code, StringComparer.OrdinalIgnoreCase)
+                    .Select(room => new RoomDto
+                    {
+                        Code = room.Code,
+                        HostName = room.Players.TryGetValue(room.HostUserId, out GamePlayer? host)
+                            ? host.Username
+                            : "Unknown",
+                        CurrentPlayers = room.Players.Count,
+                        MaxPlayers = room.MaxPlayers,
+                        IsRacing = room.IsRacing,
+                        MapName = room.Track.Name
+                    })
+                    .ToList();
+            }
+        }
+
+        public static ResponsePacket Join(int userId, string username, string roomCode, string? avatarPath = null)
         {
             lock (Gate)
             {
                 if (!Rooms.TryGetValue(NormalizeCode(roomCode), out GameRoom? room))
-                    return Failure("Room not found.");
+                    return Failure("Room not found");
                 if (room.Players.ContainsKey(userId))
                     return ToResponse(room, userId, "Already in room.");
                 if (room.IsRacing)
-                    return Failure("The game has already started. Use spectate or reconnect.");
+                    return Failure("Race already started");
                 if (room.Players.Count >= room.MaxPlayers)
-                    return Failure("Room is full.");
+                    return Failure("Room is full");
 
                 RemoveUserInternal(userId);
-                room.Players.Add(userId, new GamePlayer(userId, username, room.NextSpawnIndex++));
+                int spawnIndex = Enumerable.Range(0, 4)
+                    .First(index => room.Players.Values.All(player => player.SpawnIndex != index));
+                var joinedPlayer = new GamePlayer(userId, username, avatarPath, spawnIndex, room.NextJoinOrder++);
+                room.Players.Add(userId, joinedPlayer);
                 Membership[userId] = room.Code;
-                RecordEvent(room, "PLAYER_JOINED", userId, username, 0);
+                if (room.IsLoading)
+                    InitializePlayerForRace(room, joinedPlayer);
+                GameEventDto roomEvent = RecordEvent(room, "PLAYER_JOINED", userId, username, 0);
+                PublishRoomEvent(room, roomEvent);
+                PublishRoomState(room);
+                if (room.IsLoading)
+                    PublishLoadScene(room, userId);
                 return ToResponse(room, userId, "Joined room.");
+            }
+        }
+
+        public static ResponsePacket SetMap(int userId, string? mapName)
+        {
+            string requestedMap = (mapName ?? string.Empty).Trim();
+            if (!MapNames.IsAllowed(requestedMap))
+                return Failure("Invalid map.");
+
+            string normalizedMap = MapNames.Normalize(requestedMap);
+            if (!RaceTrackCatalog.TryGet(normalizedMap, out RaceTrackCatalog.RaceTrack track))
+                return Failure("Invalid map.");
+
+            lock (Gate)
+            {
+                if (!TryGetMemberRoom(userId, out GameRoom? room))
+                    return Failure("Join a room first.");
+                if (room.HostUserId != userId)
+                    return Failure("Only the room host can change the map.");
+                if (room.IsLoading)
+                    return Failure("Race is loading.");
+                if (room.IsRacing)
+                    return Failure("Race already started");
+
+                if (!string.Equals(room.Track.Name, track.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    room.Track = track;
+                    PublishRoomState(room);
+                }
+                return ToResponse(room, userId, "Room map updated.");
+            }
+        }
+
+        public static ResponsePacket SetCar(int userId, int vehicleIndex, bool ownsVehicle)
+        {
+            if (vehicleIndex is < 0 or > 24)
+                return Failure("Invalid vehicle index.");
+
+            lock (Gate)
+            {
+                if (!TryGetMemberRoom(userId, out GameRoom? room) ||
+                    !room.Players.TryGetValue(userId, out GamePlayer? player))
+                    return Failure("Join a room first.");
+                if (room.IsLoading)
+                    return Failure("Race is loading.");
+                if (room.IsRacing)
+                    return Failure("Race already started");
+                if (!ownsVehicle)
+                    return Failure("You do not own this vehicle.");
+
+                if (player.VehicleIndex != vehicleIndex)
+                {
+                    player.VehicleIndex = vehicleIndex;
+                    PublishRoomState(room);
+                }
+                return ToResponse(room, userId, "Room vehicle updated.");
             }
         }
 
@@ -148,6 +319,8 @@ namespace DanToPhong.Server
 
                 if (!room.IsRacing)
                     return ToResponse(room, userId, "Already in the room lobby.");
+                if (!RaceStartReached(room))
+                    return Failure("Race has not reached GO yet.");
 
                 if (player.ReturnedToLobby)
                     return ToResponse(room, userId, "Waiting for all room players to return to the lobby.");
@@ -156,8 +329,13 @@ namespace DanToPhong.Server
                 player.Throttle = 0f;
                 player.Steer = 0f;
                 player.Brake = true;
-                RecordEvent(room, "PLAYER_RETURNED_TO_LOBBY", userId, player.Username, player.NextCheckpoint);
-                TryResetRoomForLobby(room);
+                GameEventDto returnedEvent = RecordEvent(
+                    room, "PLAYER_RETURNED_TO_LOBBY", userId, player.Username, player.NextCheckpoint);
+                GameEventDto? resetEvent = TryResetRoomForLobby(room);
+                PublishRoomEvent(room, returnedEvent);
+                if (resetEvent != null)
+                    PublishRoomEvent(room, resetEvent);
+                PublishRoomState(room);
                 return ToResponse(room, userId, room.IsRacing
                     ? "Waiting for all room players to return to the lobby."
                     : "Room is ready for another match.");
@@ -172,44 +350,41 @@ namespace DanToPhong.Server
                     return Failure("Join a room first.");
                 if (room.HostUserId != userId)
                     return Failure("Only the room host can start the game.");
-                if (room.Players.Count < 2)
-                    return Failure("At least two players are required.");
-                if (room.IsRacing)
-                    return Failure("The game has already started.");
-                if (room.Players.Values.Any(player => !IsReady(player)))
-                    return Failure("All room players must enter Select Scene and confirm their selections before starting.");
 
-                if (!string.IsNullOrWhiteSpace(request.MapName))
-                {
-                    if (!RaceTrackCatalog.TryGet(request.MapName.Trim(), out RaceTrackCatalog.RaceTrack selectedTrack))
-                        return Failure("The selected race track is unavailable.");
-                    room.Track = selectedTrack;
-                }
+                if (room.IsLoading)
+                    return Failure("Race is loading.");
+                if (room.IsRacing)
+                    return Failure("Race already started");
 
                 DateTime now = DateTime.UtcNow;
                 foreach (GamePlayer player in room.Players.Values)
-                {
-                    RaceTrackCatalog.RaceSpawn spawn = room.Track.Spawns[player.SpawnIndex % room.Track.Spawns.Length];
-                    player.X = spawn.X;
-                    player.Y = spawn.Y;
-                    player.Z = spawn.Z;
-                    player.Yaw = NormalizeAngle(spawn.Yaw);
-                    player.Speed = 0f;
-                    player.Throttle = 0f;
-                    player.Steer = 0f;
-                    player.Brake = false;
-                    player.Initialized = true;
-                    player.LastInputAt = now;
-                    player.LastClientTick = -1;
-                    player.NextCheckpoint = 0;
-                    player.IsEliminated = false;
-                    player.IsFinished = false;
-                    player.DisconnectedAt = null;
-                }
-                room.IsRacing = true;
+                    InitializePlayerForRace(room, player, now);
+                room.IsLoading = true;
+                room.StartAtServerMs = 0;
+                foreach (GamePlayer player in room.Players.Values)
+                    player.RaceReady = false;
                 room.LastSimulationAt = now;
-                RecordEvent(room, "RACE_STARTED", userId, room.Players[userId].Username, 0);
-                return ToResponse(room, userId, "Game started.");
+                RecordEvent(room, "RACE_LOADING", userId, room.Players[userId].Username, 0);
+                PublishRoomState(room);
+                PublishLoadScene(room);
+                return ToResponse(room, userId, "Race scene loading.");
+            }
+        }
+
+        public static ResponsePacket SetRaceReady(int userId, bool isReady)
+        {
+            lock (Gate)
+            {
+                if (!TryGetMemberRoom(userId, out GameRoom? room) ||
+                    !room.Players.TryGetValue(userId, out GamePlayer? player))
+                    return Failure("Join a room first.");
+                if (!room.IsLoading)
+                    return Failure("Race is not loading.");
+
+                player.RaceReady = isReady;
+                if (!TryScheduleRaceStart(room))
+                    PublishRoomState(room);
+                return ToResponse(room, userId, isReady ? "Race readiness updated." : "Race readiness cleared.");
             }
         }
 
@@ -230,9 +405,11 @@ namespace DanToPhong.Server
             {
                 if (!TryGetMemberRoom(userId, out GameRoom? room) || !room.IsRacing)
                     return Failure("You are not in a running game.");
+                if (!RaceStartReached(room))
+                    return Failure("Race has not reached GO yet.");
                 if (!room.Players.TryGetValue(userId, out GamePlayer? player))
                     return Failure("Player is not in this room.");
-                if (room.WinnerUserId.HasValue || player.IsEliminated || player.DisconnectedAt.HasValue)
+                if (room.IsFinished || player.IsEliminated || player.DisconnectedAt.HasValue)
                     return Failure("This player cannot submit input in the current race state.");
                 if (!IsFinite(request.Throttle) || !IsFinite(request.Steer) ||
                     !request.ClientTick.HasValue || !request.ClientTimestampMs.HasValue)
@@ -247,8 +424,6 @@ namespace DanToPhong.Server
                 player.Brake = request.Brake == true;
                 player.LastInputAt = DateTime.UtcNow;
                 player.LastClientTick = request.ClientTick.Value;
-                if (request.VehicleIndex.HasValue)
-                    player.VehicleIndex = Math.Clamp(request.VehicleIndex.Value, 0, 100);
 
                 Simulate(room, player.LastInputAt);
                 return ToResponse(room, userId, "Snapshot.");
@@ -260,14 +435,14 @@ namespace DanToPhong.Server
             uint sequence,
             float throttle,
             float steer,
-            bool brake,
-            int vehicleIndex)
+            bool brake)
         {
             lock (Gate)
             {
                 if (!TryGetMemberRoom(userId, out GameRoom? room) || !room.IsRacing ||
                     !room.Players.TryGetValue(userId, out GamePlayer? player) ||
-                    room.WinnerUserId.HasValue || player.IsEliminated || player.DisconnectedAt.HasValue ||
+                    !RaceStartReached(room) ||
+                    room.IsFinished || player.IsEliminated || player.DisconnectedAt.HasValue ||
                     sequence <= player.LastClientTick ||
                     !float.IsFinite(throttle) || !float.IsFinite(steer) ||
                     Math.Abs(throttle) > 1f || Math.Abs(steer) > 1f)
@@ -279,7 +454,6 @@ namespace DanToPhong.Server
                 player.Brake = brake;
                 player.LastInputAt = now;
                 player.LastClientTick = sequence;
-                player.VehicleIndex = Math.Clamp(vehicleIndex, 0, 100);
                 Simulate(room, now);
                 return true;
             }
@@ -291,7 +465,7 @@ namespace DanToPhong.Server
             {
                 if (!TryGetMemberRoom(userId, out GameRoom? room) || !room.IsRacing ||
                     !room.Players.TryGetValue(userId, out GamePlayer? player) ||
-                    player.DisconnectedAt.HasValue || player.IsEliminated || room.WinnerUserId.HasValue)
+                    player.DisconnectedAt.HasValue || player.IsEliminated || room.IsFinished)
                 {
                     nextSequence = 0;
                     return false;
@@ -315,21 +489,25 @@ namespace DanToPhong.Server
             {
                 if (!TryGetMemberRoom(userId, out GameRoom? room) || !room.IsRacing)
                     return Failure("You are not in a running game.");
+                if (!RaceStartReached(room))
+                    return Failure("Race has not reached GO yet.");
                 if (!room.Players.TryGetValue(userId, out GamePlayer? player))
                     return Failure("Player is not in this room.");
-                if (room.WinnerUserId.HasValue)
-                    return ToResponse(room, userId, "A winner has already been recorded.");
+                if (room.IsFinished)
+                    return Failure("The race result has already been recorded.");
 
                 string eventType = (request.GameEventType ?? string.Empty).Trim().ToUpperInvariant();
                 if (eventType == "ELIMINATE")
                 {
                     if (player.IsEliminated)
-                        return ToResponse(room, userId, "Player was already eliminated.");
+                        return Failure("Player was already eliminated.");
                     player.IsEliminated = true;
                     player.Throttle = 0f;
                     player.Steer = 0f;
                     player.Brake = true;
                     RecordEvent(room, "PLAYER_ELIMINATED", userId, player.Username, player.NextCheckpoint);
+                    ResolveRaceOutcome(room);
+                    PublishRoomState(room);
                     return ToResponse(room, userId, "Player eliminated.");
                 }
 
@@ -384,13 +562,22 @@ namespace DanToPhong.Server
         {
             lock (Gate)
             {
-                if (TryGetMemberRoom(userId, out GameRoom? room) &&
-                    room.WinnerUserId.HasValue && !room.WinnerRewardInProgress && !room.WinnerRewarded)
+                GameRoom? room = null;
+                if (TryGetMemberRoom(userId, out GameRoom? memberRoom))
+                {
+                    if (IsWinnerRewardPending(memberRoom))
+                        room = memberRoom;
+                }
+                else
+                {
+                    room = Rooms.Values.FirstOrDefault(IsWinnerRewardPending);
+                }
+                if (room?.WinnerUserId is int claimedWinnerId)
                 {
                     room.WinnerRewardInProgress = true;
                     roomCode = room.Code;
                     matchId = room.MatchId;
-                    winnerUserId = room.WinnerUserId.Value;
+                    winnerUserId = claimedWinnerId;
                     return true;
                 }
                 roomCode = string.Empty;
@@ -400,7 +587,7 @@ namespace DanToPhong.Server
             }
         }
 
-        public static void CompleteWinnerReward(string roomCode, bool succeeded)
+        public static void CompleteWinnerReward(string roomCode, bool succeeded, int coins = 0)
         {
             lock (Gate)
             {
@@ -408,6 +595,13 @@ namespace DanToPhong.Server
                 {
                     room.WinnerRewardInProgress = false;
                     room.WinnerRewarded = succeeded;
+                    if (succeeded)
+                    {
+                        room.WinnerCoins = coins;
+                        PublishGameResult(room);
+                        if (room.Players.Count == 0 && room.Spectators.Count == 0)
+                            Rooms.Remove(roomCode);
+                    }
                 }
             }
         }
@@ -451,22 +645,33 @@ namespace DanToPhong.Server
                 RemoveUserInternal(userId);
         }
 
-        public static void DisconnectUser(int userId)
+        public static int? DisconnectUser(int userId)
         {
             lock (Gate)
             {
                 if (!TryGetMemberRoom(userId, out GameRoom? room))
-                    return;
-                if (room.IsRacing && room.Players.TryGetValue(userId, out GamePlayer? player))
+                    return null;
+                if (RaceStartReached(room) && room.Players.TryGetValue(userId, out GamePlayer? player))
                 {
+                    if (player.DisconnectedAt.HasValue)
+                        return room.WinnerUserId;
                     player.DisconnectedAt = DateTime.UtcNow;
+                    player.IsEliminated = true;
                     player.Throttle = 0f;
                     player.Steer = 0f;
                     player.Brake = true;
-                    RecordEvent(room, "PLAYER_DISCONNECTED", userId, player.Username, player.NextCheckpoint);
-                    return;
+                    player.LeftEventPublished = true;
+                    GameEventDto disconnectEvent =
+                        RecordEvent(room, "PLAYER_LEFT", userId, player.Username, player.NextCheckpoint);
+                    PublishRoomEvent(room, disconnectEvent);
+                    if (room.HostUserId == userId)
+                        PromoteHost(room);
+                    ResolveRaceOutcome(room);
+                    PublishRoomState(room);
+                    return room.WinnerUserId;
                 }
                 RemoveUserInternal(userId);
+                return null;
             }
         }
 
@@ -489,9 +694,204 @@ namespace DanToPhong.Server
             }
         }
 
-        private static void RecordEvent(GameRoom room, string type, int userId, string username, int checkpointIndex)
+        public static RoomStateSubscription? SubscribeRoomState(int userId)
         {
-            room.Events.Add(new GameEventDto
+            lock (Gate)
+            {
+                if (!TryGetMemberRoom(userId, out GameRoom? room))
+                    return null;
+
+                var channel = Channel.CreateUnbounded<ResponsePacket>(new UnboundedChannelOptions
+                {
+                    SingleReader = true,
+                    SingleWriter = false
+                });
+                if (!RoomStateSubscribers.TryGetValue(userId, out HashSet<Channel<ResponsePacket>>? channels))
+                {
+                    channels = new HashSet<Channel<ResponsePacket>>();
+                    RoomStateSubscribers.Add(userId, channels);
+                }
+                channels.Add(channel);
+                channel.Writer.TryWrite(CreateRoomStatePush(room, userId));
+                return new RoomStateSubscription(channel, () => UnsubscribeRoomState(userId, channel));
+            }
+        }
+
+        public static void CloseRoomStateSubscriptions(int userId)
+        {
+            lock (Gate)
+            {
+                if (!RoomStateSubscribers.Remove(userId, out HashSet<Channel<ResponsePacket>>? channels))
+                    return;
+                foreach (Channel<ResponsePacket> channel in channels)
+                    channel.Writer.TryComplete();
+            }
+        }
+
+        private static void UnsubscribeRoomState(int userId, Channel<ResponsePacket> channel)
+        {
+            lock (Gate)
+            {
+                if (RoomStateSubscribers.TryGetValue(userId, out HashSet<Channel<ResponsePacket>>? channels))
+                {
+                    channels.Remove(channel);
+                    if (channels.Count == 0)
+                        RoomStateSubscribers.Remove(userId);
+                }
+                channel.Writer.TryComplete();
+            }
+        }
+
+        private static void PublishRoomEvent(GameRoom room, GameEventDto roomEvent)
+        {
+            foreach (int userId in room.Players.Keys.Concat(room.Spectators).Distinct().ToArray())
+            {
+                if (!RoomStateSubscribers.TryGetValue(userId, out HashSet<Channel<ResponsePacket>>? channels))
+                    continue;
+
+                ResponsePacket push = ToResponse(room, userId, "Room event.");
+                push.Command = Commands.GameEvent;
+                push.Event = roomEvent.Type;
+                push.GameEvent = roomEvent;
+                foreach (Channel<ResponsePacket> channel in channels)
+                    channel.Writer.TryWrite(push);
+            }
+        }
+
+        private static void PublishRoomState(GameRoom room)
+        {
+            foreach (GamePlayer player in room.Players.Values)
+            {
+                if (!RoomStateSubscribers.TryGetValue(player.UserId, out HashSet<Channel<ResponsePacket>>? channels))
+                    continue;
+
+                ResponsePacket push = CreateRoomStatePush(room, player.UserId);
+                foreach (Channel<ResponsePacket> channel in channels)
+                    channel.Writer.TryWrite(push);
+            }
+        }
+
+        private static ResponsePacket CreateRoomStatePush(GameRoom room, int userId)
+        {
+            ResponsePacket push = ToResponse(room, userId, "Room state updated.");
+            push.Command = Commands.GameRoomState;
+            push.Event = Commands.GameRoomState;
+            push.GameEvent = null;
+            return push;
+        }
+
+        private static void PublishLoadScene(GameRoom room)
+        {
+            foreach (GamePlayer player in room.Players.Values)
+                PublishLoadScene(room, player.UserId);
+        }
+
+        private static void PublishLoadScene(GameRoom room, int userId)
+        {
+            if (!RoomStateSubscribers.TryGetValue(userId, out HashSet<Channel<ResponsePacket>>? channels))
+                return;
+
+            ResponsePacket push = ToResponse(room, userId, "Load the selected race scene.");
+            push.Command = Commands.LoadScene;
+            push.Event = Commands.LoadScene;
+            push.SceneName = room.Track.Name;
+            push.GameEvent = null;
+            foreach (Channel<ResponsePacket> channel in channels)
+                channel.Writer.TryWrite(push);
+        }
+
+        private static void PublishStartRace(GameRoom room)
+        {
+            foreach (GamePlayer player in room.Players.Values)
+            {
+                if (!RoomStateSubscribers.TryGetValue(player.UserId, out HashSet<Channel<ResponsePacket>>? channels))
+                    continue;
+
+                ResponsePacket push = ToResponse(room, player.UserId, "Race start scheduled.");
+                push.Command = Commands.StartRace;
+                push.Event = Commands.StartRace;
+                push.StartAtServerMs = room.StartAtServerMs;
+                push.GameEvent = null;
+                foreach (Channel<ResponsePacket> channel in channels)
+                    channel.Writer.TryWrite(push);
+            }
+        }
+
+        private static void PublishRaceCancelled(GameRoom room)
+        {
+            foreach (GamePlayer player in room.Players.Values)
+            {
+                if (!RoomStateSubscribers.TryGetValue(player.UserId, out HashSet<Channel<ResponsePacket>>? channels))
+                    continue;
+
+                ResponsePacket push = ToResponse(room, player.UserId, "Race loading was cancelled.");
+                push.Command = Commands.RaceCancelled;
+                push.Event = Commands.RaceCancelled;
+                push.GameEvent = null;
+                foreach (Channel<ResponsePacket> channel in channels)
+                    channel.Writer.TryWrite(push);
+            }
+        }
+
+        private static void InitializePlayerForRace(GameRoom room, GamePlayer player, DateTime? currentTime = null)
+        {
+            DateTime now = currentTime ?? DateTime.UtcNow;
+            RaceTrackCatalog.RaceSpawn spawn = room.Track.Spawns[player.SpawnIndex % room.Track.Spawns.Length];
+            player.X = spawn.X;
+            player.Y = spawn.Y;
+            player.Z = spawn.Z;
+            player.Yaw = NormalizeAngle(spawn.Yaw);
+            player.Speed = 0f;
+            player.Throttle = 0f;
+            player.Steer = 0f;
+            player.Brake = false;
+            player.Initialized = true;
+            player.LastInputAt = now;
+            player.LastClientTick = -1;
+            player.LastStateSequence = -1;
+            player.UsesClientState = false;
+            player.NextCheckpoint = 0;
+            player.IsEliminated = false;
+            player.IsFinished = false;
+            player.FinishGateCrossed = false;
+            player.DisconnectedAt = null;
+            player.LeftEventPublished = false;
+        }
+
+        private static bool TryScheduleRaceStart(GameRoom room)
+        {
+            if (!room.IsLoading || room.Players.Count == 0 ||
+                room.Players.Values.Any(player => !player.RaceReady))
+                return false;
+
+            room.IsLoading = false;
+            room.IsRacing = true;
+            room.StartAtServerMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + RaceStartDelayMilliseconds;
+            room.LastSimulationAt = DateTime.UtcNow;
+            RecordEvent(room, "RACE_STARTED", room.HostUserId, room.Players[room.HostUserId].Username, 0);
+            PublishRoomState(room);
+            PublishStartRace(room);
+            return true;
+        }
+
+        private static void CancelRaceLoading(GameRoom room)
+        {
+            room.IsLoading = false;
+            room.IsRacing = false;
+            room.StartAtServerMs = 0;
+            foreach (GamePlayer player in room.Players.Values)
+                player.RaceReady = false;
+            PublishRaceCancelled(room);
+            PublishRoomState(room);
+        }
+
+        private static bool RaceStartReached(GameRoom room) =>
+            room.IsRacing && room.StartAtServerMs > 0 &&
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= room.StartAtServerMs;
+
+        private static GameEventDto RecordEvent(GameRoom room, string type, int userId, string username, int checkpointIndex)
+        {
+            var gameEvent = new GameEventDto
             {
                 EventId = ++room.NextEventId,
                 Type = type,
@@ -499,9 +899,93 @@ namespace DanToPhong.Server
                 Username = username,
                 CheckpointIndex = checkpointIndex,
                 ServerTimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-            });
+            };
+            room.Events.Add(gameEvent);
             if (room.Events.Count > 128)
                 room.Events.RemoveRange(0, room.Events.Count - 128);
+            return gameEvent;
+        }
+
+        private static void ResolveRaceOutcome(GameRoom room)
+        {
+            if (!RaceStartReached(room) || room.IsFinished)
+                return;
+
+            GamePlayer[] activePlayers = room.Players.Values
+                .Where(player => !player.IsEliminated &&
+                    !player.DisconnectedAt.HasValue &&
+                    !player.IsFinished)
+                .ToArray();
+            if (activePlayers.Length == 1)
+                FinalizeRace(room, activePlayers[0], byLastStanding: true);
+            else if (activePlayers.Length == 0)
+                FinalizeRace(room, null, byLastStanding: false);
+        }
+
+        private static bool IsWinnerRewardPending(GameRoom room) =>
+            room.IsFinished && room.WinnerUserId.HasValue &&
+            !room.WinnerRewardInProgress && !room.WinnerRewarded;
+
+        private static void FinalizeRace(GameRoom room, GamePlayer? winner, bool byLastStanding)
+        {
+            if (room.IsFinished)
+                return;
+
+            room.IsFinished = true;
+            room.ByLastStanding = winner != null && byLastStanding;
+            room.WinnerUserId = winner?.UserId;
+            room.WinnerUsername = winner?.Username;
+            room.WinnerSlot = winner?.SpawnIndex ?? -1;
+            room.WinnerRewards = winner == null ? 0 : WinnerRewardCoins;
+            room.WinnerCoins = 0;
+            room.GameResultEvent = null;
+            if (winner != null)
+            {
+                winner.IsFinished = true;
+                if (!byLastStanding)
+                    RecordEvent(room, "FINISH", winner.UserId, winner.Username, winner.NextCheckpoint);
+            }
+            else
+            {
+                PublishGameResult(room);
+            }
+            PublishRoomState(room);
+        }
+
+        private static void PublishGameResult(GameRoom room)
+        {
+            if (!room.IsFinished || room.GameResultEvent != null)
+                return;
+
+            GameEventDto result = RecordEvent(
+                room,
+                Commands.GameResult,
+                room.WinnerUserId ?? 0,
+                room.WinnerUsername ?? "SYSTEM",
+                0);
+            result.WinnerSlot = room.WinnerSlot;
+            result.ByLastStanding = room.ByLastStanding;
+            result.Rewards = room.WinnerRewards;
+            result.Coins = room.WinnerCoins;
+            result.ResultMessage = !room.WinnerUserId.HasValue
+                ? "NOBODY FINISHED IN TIME!"
+                : room.ByLastStanding
+                    ? room.WinnerUsername + " wins by last standing."
+                    : room.WinnerUsername + " won the race!";
+            room.GameResultEvent = result;
+            room.WinnerRewarded = true;
+            PublishRoomEvent(room, result);
+            PublishRoomState(room);
+        }
+
+        private static void PromoteHost(GameRoom room)
+        {
+            GamePlayer? nextHost = room.Players.Values
+                .Where(player => !player.DisconnectedAt.HasValue)
+                .OrderBy(player => player.JoinOrder)
+                .FirstOrDefault();
+            if (nextHost != null)
+                room.HostUserId = nextHost.UserId;
         }
 
         private static ResponsePacket ChatResponse(GameRoom room, long afterMessageId)
@@ -519,48 +1003,77 @@ namespace DanToPhong.Server
         }
 
         private static bool IsReady(GamePlayer player) =>
-            string.Equals(player.SceneName, "SelectScene", StringComparison.OrdinalIgnoreCase) &&
             player.SelectionConfirmed &&
             DateTime.UtcNow - player.LastSceneReportAt <= TimeSpan.FromSeconds(8);
 
-        private static void TryResetRoomForLobby(GameRoom room)
+        private static GameEventDto? TryResetRoomForLobby(GameRoom room)
         {
             DateTime now = DateTime.UtcNow;
-            if (!room.IsRacing || room.Players.Count == 0 ||
-                room.Players.Values.Any(player =>
+            GamePlayer[] connectedPlayers = room.Players.Values
+                .Where(player => !player.DisconnectedAt.HasValue)
+                .ToArray();
+            if (!room.IsRacing ||
+                room.IsFinished && room.WinnerUserId.HasValue && room.GameResultEvent == null ||
+                connectedPlayers.Length == 0 ||
+                !RaceStartReached(room) ||
+                connectedPlayers.Any(player =>
                     !player.ReturnedToLobby ||
                     !string.Equals(player.SceneName, "LobbyScene", StringComparison.OrdinalIgnoreCase) ||
                     now - player.LastSceneReportAt > TimeSpan.FromSeconds(8)))
-                return;
+                return null;
+
+            foreach (GamePlayer disconnected in room.Players.Values
+                         .Where(player => player.DisconnectedAt.HasValue)
+                         .ToArray())
+            {
+                Membership.Remove(disconnected.UserId);
+                room.Players.Remove(disconnected.UserId);
+                CloseRoomStateSubscriptions(disconnected.UserId);
+            }
 
             room.IsRacing = false;
+            room.IsLoading = false;
+            room.StartAtServerMs = 0;
             room.MatchId = Guid.NewGuid();
+            room.IsFinished = false;
             room.WinnerUserId = null;
             room.WinnerUsername = null;
+            room.WinnerSlot = -1;
+            room.ByLastStanding = false;
+            room.WinnerRewards = 0;
+            room.WinnerCoins = 0;
+            room.GameResultEvent = null;
             room.WinnerRewardInProgress = false;
             room.WinnerRewarded = false;
             room.LastSimulationAt = now;
+            room.Events.Clear();
+            PromoteHost(room);
             foreach (GamePlayer player in room.Players.Values)
             {
                 player.ReturnedToLobby = false;
                 player.SelectionConfirmed = false;
+                player.RaceReady = false;
                 player.Initialized = false;
                 player.Speed = 0f;
                 player.Throttle = 0f;
                 player.Steer = 0f;
                 player.Brake = false;
                 player.LastClientTick = -1;
+                player.LastStateSequence = -1;
+                player.UsesClientState = false;
                 player.NextCheckpoint = 0;
                 player.IsEliminated = false;
                 player.IsFinished = false;
+                player.FinishGateCrossed = false;
                 player.DisconnectedAt = null;
+                player.LeftEventPublished = false;
             }
-            RecordEvent(room, "ROOM_RESET", 0, "SYSTEM", 0);
+            return RecordEvent(room, "ROOM_RESET", 0, "SYSTEM", 0);
         }
 
         private static void Simulate(GameRoom room, DateTime now)
         {
-            if (!room.IsRacing || room.WinnerUserId.HasValue)
+            if (!RaceStartReached(room) || room.IsFinished)
                 return;
 
             int[] expiredPlayers = room.Players.Values
@@ -569,8 +1082,12 @@ namespace DanToPhong.Server
                 .Select(player => player.UserId)
                 .ToArray();
             foreach (int expiredUserId in expiredPlayers)
-                RemoveUserInternal(expiredUserId);
+                RemoveUserInternal(expiredUserId, resolveOutcome: false);
+            if (expiredPlayers.Length > 0)
+                ResolveRaceOutcome(room);
             if (!Rooms.ContainsKey(room.Code))
+                return;
+            if (room.IsFinished)
                 return;
 
             double elapsed = (now - room.LastSimulationAt).TotalSeconds;
@@ -584,6 +1101,8 @@ namespace DanToPhong.Server
             foreach (GamePlayer player in room.Players.Values)
             {
                 if (!player.Initialized || player.IsEliminated || player.DisconnectedAt.HasValue)
+                    continue;
+                if (player.UsesClientState)
                     continue;
 
                 if ((now - player.LastInputAt).TotalSeconds > InputTimeoutSeconds)
@@ -620,16 +1139,22 @@ namespace DanToPhong.Server
 
                     if (player.NextCheckpoint == room.Track.Checkpoints.Length &&
                         CrossedGate(previousX, previousY, previousZ, player.X, player.Y, player.Z, room.Track.Finish))
+                        player.FinishGateCrossed = true;
+
+                    if (player.FinishGateCrossed && FinishProtectionElapsed(room))
                     {
-                        player.IsFinished = true;
-                        room.WinnerUserId = player.UserId;
-                        room.WinnerUsername = player.Username;
-                        RecordEvent(room, "FINISH", player.UserId, player.Username, player.NextCheckpoint);
+                        FinalizeRace(room, player, byLastStanding: false);
                         return;
                     }
                 }
             }
         }
+
+        private static bool FinishProtectionElapsed(GameRoom room) =>
+            HasFinishProtectionElapsed(room.StartAtServerMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        internal static bool HasFinishProtectionElapsed(long startAtServerMs, long serverNowMs) =>
+            serverNowMs >= startAtServerMs + FinishProtectionMilliseconds;
 
         private static bool CrossedGate(
             float startX, float startY, float startZ,
@@ -669,44 +1194,61 @@ namespace DanToPhong.Server
         {
             long serverTick = ++room.ServerTick;
             long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            room.Players.TryGetValue(userId, out GamePlayer? currentPlayer);
+            int slot = currentPlayer?.SpawnIndex ?? 0;
             List<RoomPlayerDto> roomPlayers = room.Players.Values
                 .OrderBy(player => player.SpawnIndex)
                 .Select(player => new RoomPlayerDto
                 {
                     UserId = player.UserId,
                     Username = player.Username,
+                    AvatarPath = player.AvatarPath,
                     SceneName = player.SceneName ?? string.Empty,
+                    VehicleIndex = player.VehicleIndex,
+                    SpawnIndex = player.SpawnIndex,
                     IsHost = room.HostUserId == player.UserId,
                     IsReady = IsReady(player),
+                    IsRaceReady = player.RaceReady,
                     IsReturnedToLobby = player.ReturnedToLobby
                 })
                 .ToList();
             int readyPlayerCount = roomPlayers.Count(player => player.IsReady);
+            int raceReadyPlayerCount = roomPlayers.Count(player => player.IsRaceReady);
+            GameEventDto? resultEvent = room.GameResultEvent;
             return new ResponsePacket
             {
                 Success = true,
                 Code = ErrorCodes.Ok,
-                Command = Commands.GameSnapshot,
+                Command = room.IsRacing ? Commands.GameSnapshot : Commands.GameRoomState,
                 Message = message,
                 RoomId = room.Code,
                 PlayerCount = room.Players.Count,
                 MaxPlayers = room.MaxPlayers,
-                SpawnIndex = room.Players.TryGetValue(userId, out GamePlayer? currentPlayer) ? currentPlayer.SpawnIndex : 0,
+                SpawnIndex = slot,
+                Slot = slot,
                 IsHost = room.HostUserId == userId,
                 IsSpectator = room.Spectators.Contains(userId),
                 IsReturnedToLobby = room.Players.TryGetValue(userId, out GamePlayer? roomPlayer) &&
                     roomPlayer.ReturnedToLobby,
                 IsRacing = room.IsRacing,
+                IsLoading = room.IsLoading,
                 CanStart = room.HostUserId == userId &&
-                    room.Players.Count >= 2 &&
-                    readyPlayerCount == room.Players.Count &&
+                    room.Players.Count >= 1 &&
+                    !room.IsLoading &&
                     !room.IsRacing,
                 ReadyPlayerCount = readyPlayerCount,
                 UnreadyPlayerCount = room.Players.Count - readyPlayerCount,
+                RaceReadyPlayerCount = raceReadyPlayerCount,
+                StartAtServerMs = room.StartAtServerMs,
                 RoomPlayers = roomPlayers,
-                GameFinished = room.WinnerUserId.HasValue,
+                GameFinished = room.IsFinished,
                 WinnerUserId = room.WinnerUserId,
                 WinnerUsername = room.WinnerUsername,
+                WinnerSlot = room.WinnerSlot,
+                ByLastStanding = room.ByLastStanding,
+                Rewards = room.WinnerRewards,
+                Coins = room.WinnerCoins,
+                ResultMessage = resultEvent?.ResultMessage,
                 MapName = room.Track.Name,
                 ServerTick = serverTick,
                 ServerTimestampMs = timestamp,
@@ -718,7 +1260,7 @@ namespace DanToPhong.Server
                         Username = player.Username,
                         SpawnIndex = player.SpawnIndex,
                         VehicleIndex = player.VehicleIndex,
-                        Sequence = serverTick,
+                        Sequence = player.LastStateSequence >= 0 ? player.LastStateSequence : 0,
                         PositionX = player.X,
                         PositionY = player.Y,
                         PositionZ = player.Z,
@@ -742,24 +1284,57 @@ namespace DanToPhong.Server
 
         private static void RemoveUserInternal(int userId)
         {
+            RemoveUserInternal(userId, resolveOutcome: true);
+        }
+
+        private static void RemoveUserInternal(int userId, bool resolveOutcome)
+        {
             if (!Membership.TryGetValue(userId, out string? roomCode))
                 return;
 
             Membership.Remove(userId);
             if (!Rooms.TryGetValue(roomCode, out GameRoom? room))
+            {
+                CloseRoomStateSubscriptions(userId);
                 return;
+            }
 
+            bool wasRacing = room.IsRacing && RaceStartReached(room) && !room.IsFinished;
+            bool wasScheduled = room.IsRacing && !RaceStartReached(room) && !room.IsFinished;
+            GameEventDto? leaveEvent = null;
             if (room.Players.TryGetValue(userId, out GamePlayer? leavingPlayer))
-                RecordEvent(room, "PLAYER_LEFT", userId, leavingPlayer.Username, leavingPlayer.NextCheckpoint);
+            {
+                if (wasRacing)
+                    leavingPlayer.IsEliminated = true;
+                if (!leavingPlayer.LeftEventPublished)
+                {
+                    leaveEvent = RecordEvent(room, "PLAYER_LEFT", userId,
+                        leavingPlayer.Username, leavingPlayer.NextCheckpoint);
+                    leavingPlayer.LeftEventPublished = true;
+                }
+            }
             room.Players.Remove(userId);
             room.Spectators.Remove(userId);
+            CloseRoomStateSubscriptions(userId);
             if (room.Players.Count == 0)
             {
-                Rooms.Remove(roomCode);
+                if (resolveOutcome && wasRacing)
+                    ResolveRaceOutcome(room);
+                if (room.Spectators.Count == 0 &&
+                    (!room.IsFinished || !room.WinnerUserId.HasValue || room.WinnerRewarded))
+                    Rooms.Remove(roomCode);
                 return;
             }
             if (room.HostUserId == userId && room.Players.Count > 0)
-                room.HostUserId = room.Players.Keys.First();
+                PromoteHost(room);
+            if (leaveEvent != null)
+                PublishRoomEvent(room, leaveEvent);
+            if (resolveOutcome && wasRacing)
+                ResolveRaceOutcome(room);
+            if (wasScheduled)
+                CancelRaceLoading(room);
+            else if (!room.IsLoading || !TryScheduleRaceStart(room))
+                PublishRoomState(room);
         }
 
         private static bool TryGetMemberRoom(int userId, out GameRoom room)
@@ -804,14 +1379,20 @@ namespace DanToPhong.Server
 
         private sealed class GameRoom
         {
-            public GameRoom(string code, int hostUserId, string hostUsername, int maxPlayers, RaceTrackCatalog.RaceTrack track)
+            public GameRoom(
+                string code,
+                int hostUserId,
+                string hostUsername,
+                string? hostAvatarPath,
+                int maxPlayers,
+                RaceTrackCatalog.RaceTrack track)
             {
                 Code = code;
                 HostUserId = hostUserId;
                 MaxPlayers = maxPlayers;
                 Track = track;
-                Players.Add(hostUserId, new GamePlayer(hostUserId, hostUsername, 0));
-                NextSpawnIndex = 1;
+                Players.Add(hostUserId, new GamePlayer(hostUserId, hostUsername, hostAvatarPath, 0, 0));
+                NextJoinOrder = 1;
             }
 
             public string Code { get; }
@@ -822,13 +1403,21 @@ namespace DanToPhong.Server
             public Dictionary<int, GamePlayer> Players { get; } = new();
             public HashSet<int> Spectators { get; } = new();
             public List<RoomChatMessageDto> ChatMessages { get; } = new();
-            public int NextSpawnIndex { get; set; }
+            public long NextJoinOrder { get; set; }
             public long NextMessageId { get; set; }
             public int? WinnerUserId { get; set; }
             public string? WinnerUsername { get; set; }
+            public int WinnerSlot { get; set; } = -1;
+            public bool IsFinished { get; set; }
+            public bool ByLastStanding { get; set; }
+            public int WinnerRewards { get; set; }
+            public int WinnerCoins { get; set; }
+            public GameEventDto? GameResultEvent { get; set; }
             public bool WinnerRewardInProgress { get; set; }
             public bool WinnerRewarded { get; set; }
+            public bool IsLoading { get; set; }
             public bool IsRacing { get; set; }
+            public long StartAtServerMs { get; set; }
             public long ServerTick { get; set; }
             public DateTime LastSimulationAt { get; set; } = DateTime.UtcNow;
             public long NextEventId { get; set; }
@@ -837,17 +1426,21 @@ namespace DanToPhong.Server
 
         private sealed class GamePlayer
         {
-            public GamePlayer(int userId, string username, int spawnIndex)
+            public GamePlayer(int userId, string username, string? avatarPath, int spawnIndex, long joinOrder)
             {
                 UserId = userId;
                 Username = username;
+                AvatarPath = avatarPath;
                 SpawnIndex = spawnIndex;
+                JoinOrder = joinOrder;
                 LastInputAt = DateTime.UtcNow;
             }
 
             public int UserId { get; }
             public string Username { get; }
+            public string? AvatarPath { get; }
             public int SpawnIndex { get; }
+            public long JoinOrder { get; }
             public int VehicleIndex { get; set; }
             public bool Initialized { get; set; }
             public float X { get; set; }
@@ -862,12 +1455,41 @@ namespace DanToPhong.Server
             public string? SceneName { get; set; }
             public DateTime LastSceneReportAt { get; set; } = DateTime.MinValue;
             public bool SelectionConfirmed { get; set; }
+            public bool RaceReady { get; set; }
             public long LastClientTick { get; set; } = -1;
+            public int LastStateSequence { get; set; } = -1;
+            public DateTime LastStateAt { get; set; }
+            public bool UsesClientState { get; set; }
             public int NextCheckpoint { get; set; }
             public bool IsEliminated { get; set; }
             public bool IsFinished { get; set; }
+            public bool FinishGateCrossed { get; set; }
             public DateTime? DisconnectedAt { get; set; }
+            public bool LeftEventPublished { get; set; }
             public bool ReturnedToLobby { get; set; }
+        }
+
+        public sealed class RoomStateSubscription : IDisposable
+        {
+            private readonly Channel<ResponsePacket> channel;
+            private readonly Action dispose;
+            private bool disposed;
+
+            internal RoomStateSubscription(Channel<ResponsePacket> channel, Action dispose)
+            {
+                this.channel = channel;
+                this.dispose = dispose;
+            }
+
+            public ChannelReader<ResponsePacket> Reader => channel.Reader;
+
+            public void Dispose()
+            {
+                if (disposed)
+                    return;
+                disposed = true;
+                dispose();
+            }
         }
     }
 }

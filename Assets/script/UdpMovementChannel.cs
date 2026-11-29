@@ -1,127 +1,199 @@
 using System;
-using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using DanToPhong.Protocol;
 
 public sealed class UdpMovementChannel : IDisposable
 {
-    private const int SignedPayloadLength = 42;
-    private const int MacLength = 32;
-    private readonly byte[] sessionId = new byte[16];
-    private byte[] key;
+    private const int MaxInboundPackets = 128;
+
+    private readonly ConcurrentQueue<byte[]> inbound = new ConcurrentQueue<byte[]>();
     private UdpClient client;
     private IPEndPoint serverEndpoint;
-    public uint InitialSequence { get; private set; }
+    private CancellationTokenSource receiveCancellation;
+    private TaskCompletionSource<bool> helloAcknowledged;
+    private uint sessionId;
+    private volatile bool closing;
 
-    public async Task BindAsync(CancellationToken token)
+    public bool IsReady { get; private set; }
+
+    public async Task<bool> BindAsync(uint assignedSessionId, int port, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        Resp binding = await ServerClient.CallAsync(new Req { command = "GAME_UDP_BIND" });
-        if (binding == null || !binding.success ||
-            binding.udpPort != LauncherArgs.UdpPort ||
-            binding.udpNextSequence == 0 ||
-            string.IsNullOrWhiteSpace(binding.udpSessionId) ||
-            string.IsNullOrWhiteSpace(binding.udpKey))
-            throw new IOException("Server did not return valid UDP movement credentials/configuration.");
-
-        byte[] parsedId = ParseHex(binding.udpSessionId);
-        byte[] parsedKey = Convert.FromBase64String(binding.udpKey);
-        if (parsedId.Length != sessionId.Length || parsedKey.Length != 32)
-            throw new InvalidDataException("Server returned malformed UDP movement credentials.");
+        if (assignedSessionId == 0 || port is < 1 or > 65535)
+            throw new InvalidDataException("Server returned invalid UDP session configuration.");
+        if (string.IsNullOrWhiteSpace(LauncherArgs.Host))
+            throw new InvalidOperationException("Launcher host is missing.");
 
         IPAddress[] addresses = await Dns.GetHostAddressesAsync(LauncherArgs.Host);
+        token.ThrowIfCancellationRequested();
+
         IPAddress address = null;
-        foreach (IPAddress candidate in addresses)
+        if (addresses != null)
         {
-            if (candidate.AddressFamily == AddressFamily.InterNetwork)
+            foreach (IPAddress candidate in addresses)
             {
-                address = candidate;
-                break;
+                if (candidate.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    address = candidate;
+                    break;
+                }
             }
+            if (address == null && addresses.Length > 0)
+                address = addresses[0];
         }
-        if (address == null && addresses.Length > 0)
-            address = addresses[0];
         if (address == null)
             throw new SocketException((int)SocketError.HostNotFound);
 
         CloseSocket();
-        Buffer.BlockCopy(parsedId, 0, sessionId, 0, sessionId.Length);
-        key = parsedKey;
-        InitialSequence = binding.udpNextSequence;
-        client = new UdpClient(address.AddressFamily);
-        serverEndpoint = new IPEndPoint(address, binding.udpPort);
+        closing = false;
+        sessionId = assignedSessionId;
+
+        UdpClient newClient = null;
+        CancellationTokenSource cts = null;
+        try
+        {
+            newClient = new UdpClient(address.AddressFamily);
+            client = newClient;
+            serverEndpoint = new IPEndPoint(address, port);
+            cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            receiveCancellation = cts;
+            helloAcknowledged = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            uint activeSessionId = sessionId;
+            _ = Task.Run(() => ReceiveLoopAsync(newClient, activeSessionId, cts.Token));
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(3);
+            ushort helloSequence = 0;
+
+            while (DateTime.UtcNow < deadline && !token.IsCancellationRequested)
+            {
+                byte[] hello = UdpStatePacket.CreateHello(activeSessionId, helloSequence++);
+                await newClient.SendAsync(hello, hello.Length, serverEndpoint);
+
+                Task delay = Task.Delay(TimeSpan.FromMilliseconds(200), token);
+                Task completed = await Task.WhenAny(helloAcknowledged.Task, delay);
+                if (completed == helloAcknowledged.Task &&
+                    helloAcknowledged.Task.IsCompleted &&
+                    !helloAcknowledged.Task.IsCanceled &&
+                    !helloAcknowledged.Task.IsFaulted &&
+                    helloAcknowledged.Task.Result)
+                {
+                    IsReady = true;
+                    return true;
+                }
+            }
+
+            token.ThrowIfCancellationRequested();
+            CloseSocket();
+            return false;
+        }
+        catch
+        {
+            CloseSocket();
+            throw;
+        }
     }
 
-    public async Task SendInputAsync(
-        uint sequence,
-        float throttle,
-        float steer,
-        bool brake,
-        int vehicleIndex,
-        long clientTimestampMs,
+    public async Task SendStateAsync(
+        ushort sequence,
+        float x,
+        float y,
+        float z,
+        float yaw,
+        float speed,
+        bool eliminated,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (client == null || key == null || serverEndpoint == null)
-            throw new InvalidOperationException("UDP movement channel is not bound.");
-
-        byte[] datagram = new byte[SignedPayloadLength + MacLength];
-        datagram[0] = (byte)'D';
-        datagram[1] = (byte)'T';
-        datagram[2] = (byte)'P';
-        datagram[3] = (byte)'1';
-        Buffer.BlockCopy(sessionId, 0, datagram, 4, sessionId.Length);
-        BinaryPrimitives.WriteUInt32BigEndian(datagram.AsSpan(20, 4), sequence);
-        BinaryPrimitives.WriteInt64BigEndian(datagram.AsSpan(24, 8), clientTimestampMs);
-        BinaryPrimitives.WriteInt32BigEndian(datagram.AsSpan(32, 4), BitConverter.SingleToInt32Bits(throttle));
-        BinaryPrimitives.WriteInt32BigEndian(datagram.AsSpan(36, 4), BitConverter.SingleToInt32Bits(steer));
-        datagram[40] = brake ? (byte)1 : (byte)0;
-        datagram[41] = (byte)Math.Max(0, Math.Min(100, vehicleIndex));
-
-        byte[] mac;
-        using (var hmac = new HMACSHA256(key))
-            mac = hmac.ComputeHash(datagram, 0, SignedPayloadLength);
-        Buffer.BlockCopy(mac, 0, datagram, SignedPayloadLength, MacLength);
-
         UdpClient activeClient = client;
         IPEndPoint activeEndpoint = serverEndpoint;
+        uint activeSessionId = sessionId;
+
+        if (closing || !IsReady || activeClient == null || activeEndpoint == null || activeSessionId == 0)
+            throw new InvalidOperationException("UDP state channel is not ready.");
+
+        byte[] datagram = UdpStatePacket.CreateState(
+            activeSessionId, sequence, x, y, z, yaw, speed, eliminated);
         await activeClient.SendAsync(datagram, datagram.Length, activeEndpoint);
         token.ThrowIfCancellationRequested();
     }
 
-    public void Dispose()
+    public bool TryDequeuePacket(out byte[] packet) => inbound.TryDequeue(out packet);
+
+    private async Task ReceiveLoopAsync(UdpClient activeClient, uint expectedSessionId, CancellationToken token)
     {
-        CloseSocket();
-        if (key != null)
-            Array.Clear(key, 0, key.Length);
-        key = null;
-        Array.Clear(sessionId, 0, sessionId.Length);
-        InitialSequence = 0;
+        try
+        {
+            while (!token.IsCancellationRequested && !closing)
+            {
+                UdpReceiveResult received = await activeClient.ReceiveAsync();
+                if (token.IsCancellationRequested || closing)
+                    return;
+
+                if (!UdpStatePacket.TryParse(received.Buffer, out UdpStatePacket packet) ||
+                    packet.SessionId != expectedSessionId)
+                    continue;
+
+                if (packet.Type == UdpPacketType.HelloAck)
+                {
+                    helloAcknowledged?.TrySetResult(true);
+                }
+                else if (packet.Type == UdpPacketType.PeerState)
+                {
+                    while (inbound.Count >= MaxInboundPackets)
+                        inbound.TryDequeue(out _);
+                    inbound.Enqueue(received.Buffer);
+                }
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (SocketException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
+
+    public void Dispose() => CloseSocket();
 
     private void CloseSocket()
     {
+        closing = true;
+        IsReady = false;
+
+        CancellationTokenSource cts = receiveCancellation;
+        receiveCancellation = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+        }
+
         UdpClient oldClient = client;
         client = null;
         serverEndpoint = null;
-        oldClient?.Dispose();
-    }
-
-    private static byte[] ParseHex(string value)
-    {
-        if (value.Length % 2 != 0)
-            throw new InvalidDataException("UDP session id is malformed.");
-        byte[] bytes = new byte[value.Length / 2];
-        for (int i = 0; i < bytes.Length; i++)
+        if (oldClient != null)
         {
-            if (!byte.TryParse(value.Substring(i * 2, 2), System.Globalization.NumberStyles.HexNumber,
-                    System.Globalization.CultureInfo.InvariantCulture, out bytes[i]))
-                throw new InvalidDataException("UDP session id is malformed.");
+            try { oldClient.Close(); } catch { }
+            try { oldClient.Dispose(); } catch { }
         }
-        return bytes;
+
+        if (cts != null)
+        {
+            try { cts.Dispose(); } catch { }
+        }
+
+        helloAcknowledged?.TrySetCanceled();
+        helloAcknowledged = null;
+        sessionId = 0;
+
+        while (inbound.TryDequeue(out _)) { }
     }
 }

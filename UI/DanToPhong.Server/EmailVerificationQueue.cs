@@ -75,6 +75,12 @@ internal sealed class EmailVerificationQueue
     {
         for (int attempt = 1; attempt <= MaxAttempts; attempt++)
         {
+            if (DateTime.UtcNow >= job.ExpiresAt)
+            {
+                Console.Error.WriteLine($"[SMTP] Email job {job.Id} skipped because its verification code expired before delivery.");
+                return;
+            }
+
             try
             {
                 await _sendCode(job, token).ConfigureAwait(false);
@@ -176,7 +182,7 @@ internal sealed class EmailVerificationQueue
 
         internal Reservation(EmailVerificationQueue owner) => _owner = owner;
 
-        internal void Enqueue(string email, string code, bool passwordReset)
+        internal void Enqueue(string email, string code, bool passwordReset, DateTime expiresAt)
         {
             if (Interlocked.CompareExchange(ref _state, 1, 0) != 0)
                 throw new InvalidOperationException("Email queue reservation has already been used.");
@@ -184,7 +190,7 @@ internal sealed class EmailVerificationQueue
             try
             {
                 var job = new EmailCodeJob(
-                    Interlocked.Increment(ref _owner._nextJobId), email, code, passwordReset);
+                    Interlocked.Increment(ref _owner._nextJobId), email, code, passwordReset, expiresAt);
                 if (!_owner.Commit(job))
                     throw new InvalidOperationException("Reserved email queue capacity was unavailable.");
             }
@@ -202,5 +208,5 @@ internal sealed class EmailVerificationQueue
         }
     }
 
-    internal sealed record EmailCodeJob(long Id, string Email, string Code, bool PasswordReset);
+    internal sealed record EmailCodeJob(long Id, string Email, string Code, bool PasswordReset, DateTime ExpiresAt);
 }

@@ -11,6 +11,7 @@ TagManager:
   - Bullet
   - Obstacle
   - Ground
+  - Water
   layers:
   - Default
   - TransparentFX

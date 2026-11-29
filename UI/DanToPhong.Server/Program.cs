@@ -22,9 +22,9 @@ namespace DanToPhong.Server
         private static readonly int UdpPort = ReadUdpPort();
         private static readonly int? SecondaryPort = ReadSecondaryPort();
         private static readonly bool UseTls = ReadUseTls();
-        private const int MaxCoinsDeltaPerRequest = 5000;
         private const int SoloWinRewardCoins = 10;
         private static readonly TimeSpan SoloMatchMinimumDuration = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan VerificationCodeLifetime = TimeSpan.FromSeconds(60);
         private static readonly string ConnectionString = Environment.GetEnvironmentVariable("DANTOPHONG_DB_CONNECTION") ?? string.Empty;
 
         private static readonly Regex UsernameRegex = new(@"^[a-zA-Z0-9_]{3,20}$", RegexOptions.Compiled);
@@ -38,10 +38,15 @@ namespace DanToPhong.Server
         private static readonly object SoloMatchGate = new();
         private static UdpGameTransport? GameUdpTransport;
         private const int MaxConcurrentClients = 128;
+        internal const int MaxConcurrentClientsPerIp = 16;
         private static readonly SemaphoreSlim ClientCapacity = new(MaxConcurrentClients, MaxConcurrentClients);
+        private static readonly object ClientIpCapacityGate = new();
+        private static readonly Dictionary<IPAddress, int> ActiveClientsByIp = new();
+        private static readonly TimeSpan DisconnectNoticeAfter = TimeSpan.FromSeconds(6);
+        private static readonly TimeSpan SessionCloseAfter = TimeSpan.FromSeconds(10);
         private const int MaxLoginAttemptsPerWindow = 5;
-        private static readonly TimeSpan LoginAttemptWindow = TimeSpan.FromMinutes(15);
-        private static readonly TimeSpan LoginLockDuration = TimeSpan.FromMinutes(15);
+        private static readonly TimeSpan LoginAttemptWindow = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan LoginLockDuration = TimeSpan.FromMinutes(5);
 
         private sealed class SoloMatchTicket
         {
@@ -133,6 +138,56 @@ namespace DanToPhong.Server
     0, 100, 150, 180, 180, 180, 200, 200, 200, 220, 220, 250, 260,
     260, 280, 280, 280, 300, 300, 320, 320, 340, 360, 380, 420
 };
+
+private static void RemoveUserUdpSessions(int userId)
+{
+    foreach (ClientSession active in ActiveSessions.Values
+                 .Where(candidate => candidate.AuthenticatedUserId == userId))
+        GameUdpTransport?.RemoveSession(active);
+}
+
+        private static IPAddress NormalizeRemoteAddress(IPAddress address) =>
+            address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+
+        internal static bool TryAcquireClientIpCapacity(IPAddress address)
+        {
+            IPAddress normalizedAddress = NormalizeRemoteAddress(address);
+            lock (ClientIpCapacityGate)
+            {
+                ActiveClientsByIp.TryGetValue(normalizedAddress, out int activeCount);
+                if (activeCount >= MaxConcurrentClientsPerIp)
+                    return false;
+
+                ActiveClientsByIp[normalizedAddress] = activeCount + 1;
+                return true;
+            }
+        }
+
+        internal static void ReleaseClientIpCapacity(IPAddress address)
+        {
+            IPAddress normalizedAddress = NormalizeRemoteAddress(address);
+            lock (ClientIpCapacityGate)
+            {
+                if (!ActiveClientsByIp.TryGetValue(normalizedAddress, out int activeCount))
+                    throw new InvalidOperationException("The client IP connection limit was released without an active slot.");
+
+                if (activeCount == 1)
+                    ActiveClientsByIp.Remove(normalizedAddress);
+                else
+                    ActiveClientsByIp[normalizedAddress] = activeCount - 1;
+            }
+        }
+
+        internal static bool TryGetServerItemPrice(string? category, int itemIndex, out int price)
+        {
+            price = 0;
+            if (!string.Equals(category?.Trim(), "Scooter", StringComparison.Ordinal) ||
+                itemIndex < 0 || itemIndex >= ScooterPrices.Length)
+                return false;
+
+            price = ScooterPrices[itemIndex];
+            return true;
+        }
 
         private static async Task Main()
         {
@@ -272,17 +327,63 @@ namespace DanToPhong.Server
                     client.Dispose();
                     continue;
                 }
+                IPAddress remoteAddress = NormalizeRemoteAddress(
+                    (client.Client.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.None);
+                if (!TryAcquireClientIpCapacity(remoteAddress))
+                {
+                    Console.WriteLine("[TCP] Connection rejected: per-IP capacity reached.");
+                    client.Dispose();
+                    ClientCapacity.Release();
+                    continue;
+                }
+                client.NoDelay = true;
                 ConfigureTcpKeepAlive(client);
 
                 var session = new ClientSession
                 {
                     Client = client,
-                    RemoteEndPoint = remote
+                    RemoteEndPoint = remote,
+                    RemoteAddress = remoteAddress
                 };
                 ActiveSessions[session.SessionId] = session;
 
                 Console.WriteLine($"[{session.SessionId}] Connected from {remote}");
+                _ = MonitorSessionAsync(session, repo, token);
                 _ = HandleClientAsync(session, repo, state, serverCertificate, emailQueue, token);
+            }
+        }
+
+        private static async Task MonitorSessionAsync(
+            ClientSession session,
+            NguoiDungRepository repo,
+            CancellationToken token)
+        {
+            try
+            {
+                while (!token.IsCancellationRequested && !session.Completion.Task.IsCompleted)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
+                    TimeSpan idle = TimeSpan.FromTicks(Math.Max(0, DateTime.UtcNow.Ticks - session.LastActivityUtcTicks));
+                    if (idle >= DisconnectNoticeAfter && session.AuthenticatedUserId is int userId &&
+                        !ActiveSessions.Values.Any(other =>
+                            other != session &&
+                            other.AuthenticatedUserId == userId &&
+                            TimeSpan.FromTicks(Math.Max(0, DateTime.UtcNow.Ticks - other.LastActivityUtcTicks)) < DisconnectNoticeAfter))
+                    {
+                        int? winnerId = TcpGameRoomRegistry.DisconnectUser(userId);
+                        await AwardWinnerIfNeededAsync(winnerId ?? userId, repo, token).ConfigureAwait(false);
+                    }
+
+                    if (idle > SessionCloseAfter)
+                    {
+                        Console.WriteLine($"[{session.SessionId}] Closing inactive session after {idle.TotalSeconds:F1}s.");
+                        session.Client.Close();
+                        return;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
             }
         }
 
@@ -317,12 +418,14 @@ namespace DanToPhong.Server
                 while (!token.IsCancellationRequested && session.Client.Connected)
                 {
                     using var idleTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    idleTimeout.CancelAfter(TimeSpan.FromSeconds(75));
+                    idleTimeout.CancelAfter(SessionCloseAfter);
                     RequestPacket? request = await MessageFramer.ReceiveAsync<RequestPacket>(stream, idleTimeout.Token).ConfigureAwait(false);
                     if (request == null)
                         break;
+                    session.MarkActivity();
 
                     ResponsePacket response = await DispatchAsync(session, request, repo, state, emailQueue, token).ConfigureAwait(false);
+                    response.ServerTimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
                     await session.SendLock.WaitAsync(token).ConfigureAwait(false);
                     try
@@ -337,7 +440,13 @@ namespace DanToPhong.Server
                     if (response.Success &&
                         string.Equals(request.Command?.Trim(), Commands.GameStream, StringComparison.OrdinalIgnoreCase))
                     {
-                        await StreamGameStateAsync(session, stream, token).ConfigureAwait(false);
+                        await StreamGameStateAsync(session, stream, repo, token).ConfigureAwait(false);
+                        break;
+                    }
+                    if (response.Success &&
+                        string.Equals(request.Command?.Trim(), Commands.RoomStream, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await StreamRoomStateAsync(session, stream, token).ConfigureAwait(false);
                         break;
                     }
                 }
@@ -365,8 +474,9 @@ namespace DanToPhong.Server
                     if (session.AuthenticatedUserId.HasValue &&
                         !ActiveSessions.Values.Any(s => s != session && s.AuthenticatedUserId == session.AuthenticatedUserId))
                     {
-                        RoomRegistry.RemoveByOwner(session.AuthenticatedUserId.Value);
-                        TcpGameRoomRegistry.DisconnectUser(session.AuthenticatedUserId.Value);
+                        int userId = session.AuthenticatedUserId.Value;
+                        int? winnerId = TcpGameRoomRegistry.DisconnectUser(userId);
+                        await AwardWinnerIfNeededAsync(winnerId ?? userId, repo, token).ConfigureAwait(false);
                     }
                 }
                 finally
@@ -380,12 +490,17 @@ namespace DanToPhong.Server
                     session.Completion.TrySetResult(true);
                     if (ActiveSessions.TryRemove(session.SessionId, out _))
                         Console.WriteLine($"[{session.SessionId}] Session removed ({session.AuthenticatedUsername ?? "guest"}).");
+                    ReleaseClientIpCapacity(session.RemoteAddress);
                     ClientCapacity.Release();
                 }
             }
         }
 
-        private static async Task StreamGameStateAsync(ClientSession session, Stream stream, CancellationToken token)
+        private static async Task StreamGameStateAsync(
+            ClientSession session,
+            Stream stream,
+            NguoiDungRepository repo,
+            CancellationToken token)
         {
             if (!session.AuthenticatedUserId.HasValue)
                 return;
@@ -393,17 +508,126 @@ namespace DanToPhong.Server
             int userId = session.AuthenticatedUserId.Value;
             using var mailbox = new GameClientMailbox();
             using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            Task producer = ProduceGameStateAsync(mailbox, userId, streamCts.Token);
+            Task producer = ProduceGameStateAsync(mailbox, userId, repo, streamCts.Token);
             Task sender = SendGameStateAsync(session, stream, mailbox, streamCts.Token);
-            Task firstCompleted = await Task.WhenAny(producer, sender).ConfigureAwait(false);
-            if (firstCompleted.IsFaulted || firstCompleted.IsCanceled)
-                streamCts.Cancel();
-            await Task.WhenAll(producer, sender).ConfigureAwait(false);
+            Task reader = ReadGameStreamRequestsAsync(session, stream, mailbox, streamCts.Token);
+            await Task.WhenAny(producer, sender, reader).ConfigureAwait(false);
+            streamCts.Cancel();
+            await Task.WhenAll(producer, sender, reader).ConfigureAwait(false);
+        }
+
+        private static async Task StreamRoomStateAsync(ClientSession session, Stream stream, CancellationToken token)
+        {
+            if (!session.AuthenticatedUserId.HasValue)
+                return;
+
+            using TcpGameRoomRegistry.RoomStateSubscription? subscription =
+                TcpGameRoomRegistry.SubscribeRoomState(session.AuthenticatedUserId.Value);
+            if (subscription == null)
+                return;
+
+            using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            Task sender = SendRoomStateAsync(session, stream, subscription.Reader, streamCts.Token);
+            Task reader = ReadRoomStreamRequestsAsync(session, stream, streamCts.Token);
+            await Task.WhenAny(sender, reader).ConfigureAwait(false);
+            streamCts.Cancel();
+            await Task.WhenAll(sender, reader).ConfigureAwait(false);
+        }
+
+        private static async Task SendRoomStateAsync(
+            ClientSession session,
+            Stream stream,
+            System.Threading.Channels.ChannelReader<ResponsePacket> messages,
+            CancellationToken token)
+        {
+            while (await messages.WaitToReadAsync(token).ConfigureAwait(false))
+            {
+                while (messages.TryRead(out ResponsePacket? message))
+                {
+                    if (message == null)
+                        continue;
+                    AddRoomTransportInfo(session, message);
+                    message.ServerTimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    await SendSessionPacketAsync(session, stream, message, token).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private static async Task ReadRoomStreamRequestsAsync(
+            ClientSession session,
+            Stream stream,
+            CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                RequestPacket? request = await MessageFramer.ReceiveAsync<RequestPacket>(stream, token).ConfigureAwait(false);
+                if (request == null)
+                    return;
+                session.MarkActivity();
+
+                if (!string.Equals(request.Command, Commands.Ping, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Only PING is supported on the room-state stream.");
+
+                await SendSessionPacketAsync(session, stream, new ResponsePacket
+                {
+                    Success = true,
+                    Code = ErrorCodes.Ok,
+                    Command = Commands.Ping,
+                    Message = "PONG",
+                    ServerTimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                }, token).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task SendSessionPacketAsync(
+            ClientSession session,
+            Stream stream,
+            ResponsePacket packet,
+            CancellationToken token)
+        {
+            await session.SendLock.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                await MessageFramer.SendAsync(stream, packet, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                session.SendLock.Release();
+            }
+        }
+
+        private static async Task ReadGameStreamRequestsAsync(
+            ClientSession session,
+            Stream stream,
+            GameClientMailbox mailbox,
+            CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                RequestPacket? request = await MessageFramer.ReceiveAsync<RequestPacket>(stream, token).ConfigureAwait(false);
+                if (request == null)
+                    return;
+                session.MarkActivity();
+
+                if (!string.Equals(request.Command, Commands.Ping, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Only PING is supported on the gameplay stream.");
+
+                var response = new ResponsePacket
+                {
+                    Success = true,
+                    Code = ErrorCodes.Ok,
+                    Command = Commands.Ping,
+                    Message = "PONG",
+                    ServerTimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                };
+                await mailbox.QueueResponseAsync(response, token).ConfigureAwait(false);
+            }
         }
 
         private static async Task ProduceGameStateAsync(
             GameClientMailbox mailbox,
             int userId,
+            NguoiDungRepository repo,
             CancellationToken token)
         {
             long lastEventId = 0;
@@ -411,6 +635,7 @@ namespace DanToPhong.Server
             {
                 while (!token.IsCancellationRequested)
                 {
+                    await AwardWinnerIfNeededAsync(userId, repo, token).ConfigureAwait(false);
                     List<GameEventDto> events = TcpGameRoomRegistry.ReadEventsAfter(userId, ref lastEventId);
                     foreach (GameEventDto gameEvent in events)
                     {
@@ -419,7 +644,16 @@ namespace DanToPhong.Server
                             Success = true,
                             Code = ErrorCodes.Ok,
                             Command = Commands.GameEvent,
-                            GameEvent = gameEvent
+                            Event = gameEvent.Type,
+                            ServerTimestampMs = gameEvent.ServerTimestampMs,
+                            GameEvent = gameEvent,
+                            WinnerUserId = gameEvent.Type == Commands.GameResult ? gameEvent.UserId : null,
+                            WinnerUsername = gameEvent.Type == Commands.GameResult ? gameEvent.Username : null,
+                            WinnerSlot = gameEvent.WinnerSlot,
+                            ByLastStanding = gameEvent.ByLastStanding,
+                            Rewards = gameEvent.Rewards,
+                            Coins = gameEvent.Coins,
+                            ResultMessage = gameEvent.ResultMessage
                         }, token).ConfigureAwait(false);
                     }
 
@@ -427,6 +661,7 @@ namespace DanToPhong.Server
                     if (!snapshot.Success || !snapshot.IsRacing)
                         return;
 
+                    snapshot.Event = Commands.GameSnapshot;
                     if (!mailbox.TryQueueSnapshot(snapshot))
                         throw new InvalidOperationException("The game snapshot mailbox is closed.");
 
@@ -447,7 +682,8 @@ namespace DanToPhong.Server
         {
             while (!token.IsCancellationRequested)
             {
-                if (mailbox.TryReadImportantEvent(out ResponsePacket message) ||
+                if (mailbox.TryReadResponse(out ResponsePacket message) ||
+                    mailbox.TryReadImportantEvent(out message) ||
                     mailbox.TryReadSnapshot(out message))
                 {
                     await session.SendLock.WaitAsync(token).ConfigureAwait(false);
@@ -469,7 +705,7 @@ namespace DanToPhong.Server
             }
         }
 
-        private static async Task<ResponsePacket> DispatchAsync(
+        internal static async Task<ResponsePacket> DispatchAsync(
             ClientSession session,
             RequestPacket req,
             NguoiDungRepository repo,
@@ -478,34 +714,34 @@ namespace DanToPhong.Server
             CancellationToken token)
         {
             string command = (req.Command ?? string.Empty).Trim().ToUpperInvariant();
-            bool mustDeduplicate = command is Commands.UpdateCoins or Commands.BuyItem;
+            if (command == Commands.UpdateCoins)
+                return new ResponsePacket
+                {
+                    Success = false,
+                    Code = ErrorCodes.InvalidInput,
+                    Message = "Client coin changes are disabled; the server controls rewards and purchases."
+                };
+
+            bool mustDeduplicate = command == Commands.BuyItem;
             if (!mustDeduplicate) return await DispatchCoreAsync(session, req, repo, state, emailQueue, token).ConfigureAwait(false);
 
             if (!session.AuthenticatedUserId.HasValue || !Guid.TryParse(req.RequestId, out Guid requestGuid))
                 return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "A valid request id is required." };
-            string fingerprint = command == Commands.UpdateCoins
-                ? $"delta:{req.CoinsDelta?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}"
-                : $"item:{req.Category?.Trim()}:{req.ItemIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}:{req.Price?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}";
+            string fingerprint =
+                $"item:{req.Category?.Trim()}:{req.ItemIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}";
             string fingerprintHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(fingerprint)));
             int userId = session.AuthenticatedUserId.Value;
             ResponsePacket response = await state.ExecuteIdempotentAsync(
                 userId, command, requestGuid, fingerprintHash,
                 async (conn, tx) =>
                 {
-                    if (command == Commands.UpdateCoins)
-                    {
-                        if (!req.CoinsDelta.HasValue || req.CoinsDelta.Value >= 0 || req.CoinsDelta.Value < -MaxCoinsDeltaPerRequest)
-                            return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Client coin grants are disabled; rewards must be confirmed by the server." };
-                        return await repo.CongTruXuTrongGiaoDichAsync(conn, tx, userId, req.CoinsDelta.Value, token).ConfigureAwait(false);
-                    }
-
                     string category = (req.Category ?? string.Empty).Trim();
                     int itemIndex = req.ItemIndex ?? -1;
-                    if (!CategoryRegex.IsMatch(category) || !string.Equals(category, "Scooter", StringComparison.Ordinal) ||
-                        itemIndex < 0 || itemIndex >= ScooterPrices.Length)
+                    if (!CategoryRegex.IsMatch(category) ||
+                        !TryGetServerItemPrice(category, itemIndex, out int serverPrice))
                         return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Invalid item." };
 
-                    return await repo.MuaTrongGiaoDichAsync(conn, tx, userId, category, itemIndex, ScooterPrices[itemIndex], token).ConfigureAwait(false);
+                    return await repo.MuaTrongGiaoDichAsync(conn, tx, userId, category, itemIndex, serverPrice, token).ConfigureAwait(false);
                 }, token).ConfigureAwait(false);
 
             repo.XoaCacheKhoSauGiaoDich(userId);
@@ -515,12 +751,12 @@ namespace DanToPhong.Server
         }
 
         private static async Task<ResponsePacket> DispatchCoreAsync(
-            ClientSession session,
-            RequestPacket req,
-            NguoiDungRepository repo,
-            ServerStateRepository state,
-            EmailVerificationQueue emailQueue,
-            CancellationToken token)
+              ClientSession session,
+              RequestPacket req,
+              NguoiDungRepository repo,
+              ServerStateRepository state,
+              EmailVerificationQueue emailQueue,
+              CancellationToken token)
         {
             string cmd = (req.Command ?? string.Empty).Trim().ToUpperInvariant();
 
@@ -542,7 +778,7 @@ namespace DanToPhong.Server
                     Commands.JoinRoom => await HandleJoinRoomAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.ChangeAvatar => await HandleChangeAvatarAsync(session, req, repo, token).ConfigureAwait(false),
 
-                    Commands.AuthToken => await HandleAuthTokenAsync(session, req, state, token).ConfigureAwait(false),
+                    Commands.AuthToken => await HandleAuthTokenAsync(session, req, repo, state, token).ConfigureAwait(false),
                     Commands.GetInventory => await HandleGetInventoryAsync(session, repo, token).ConfigureAwait(false),
                     Commands.Equip => await HandleEquipAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.SetMap => await HandleSetMapAsync(session, req, repo, token).ConfigureAwait(false),
@@ -551,25 +787,30 @@ namespace DanToPhong.Server
                     Commands.SubmitReview => await HandleSubmitReviewAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GetReviews => await HandleGetReviewsAsync(session, repo, token).ConfigureAwait(false),
                     Commands.Leaderboard => await HandleLeaderboardAsync(session, repo, token).ConfigureAwait(false),
-                    Commands.UpsertRoom => await HandleUpsertRoomAsync(session, req, repo, token).ConfigureAwait(false),
-                    Commands.RemoveRoom => HandleRemoveRoom(session, req),
                     Commands.ListRooms => HandleListRooms(session),
                     Commands.Invite => await HandleInviteAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GetInvites => HandleGetInvites(session),
                     Commands.GetState => await HandleGetStateAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.CreateGameRoom => HandleCreateGameRoom(session, req),
                     Commands.JoinGameRoom => HandleJoinGameRoom(session, req),
-                    Commands.LeaveGameRoom => HandleLeaveGameRoom(session),
+                    Commands.LeaveGameRoom => await HandleLeaveGameRoomAsync(session, repo, token).ConfigureAwait(false),
+                    Commands.SetRoomMap => HandleSetRoomMap(session, req),
+                    Commands.SetRoomCar => await HandleSetRoomCarAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.ReturnToLobby => HandleReturnToLobby(session),
                     Commands.GameRoomState => HandleGameRoomState(session),
                     Commands.StartGameRoom => HandleStartGameRoom(session, req),
+                    Commands.LegacyStartGameRoom => HandleStartGameRoom(session, req),
+                    Commands.RaceReady => HandleRaceReady(session, req),
                     Commands.ReportRoomScene => HandleReportRoomScene(session, req),
                     Commands.StartSoloMatch => HandleStartSoloMatch(session, req),
                     Commands.FinishSoloMatch => await HandleFinishSoloMatchAsync(session, req, repo, token).ConfigureAwait(false),
+                    "ADD_COINS" => await HandleAddCoinsAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GameInput => await HandleGameInputAsync(session, req, repo, token).ConfigureAwait(false),
+                    Commands.GameState => await HandleGameStateAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GameStream => HandleGameStream(session),
+                    Commands.RoomStream => HandleRoomStream(session),
                     Commands.GameUdpBind => HandleGameUdpBind(session),
-                    Commands.GameSpectate => HandleGameSpectate(session, req),
+                    Commands.GameSpectate => await HandleGameSpectateAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GameReconnect => HandleGameReconnect(session, req),
                     Commands.ChatSend => HandleChatSend(session, req),
                     Commands.ChatPoll => HandleChatPoll(session, req),
@@ -605,6 +846,91 @@ namespace DanToPhong.Server
             }
         }
 
+        private static async Task<ResponsePacket> HandleAddCoinsAsync(
+            ClientSession session,
+            RequestPacket req,
+            NguoiDungRepository repo,
+            CancellationToken token)
+        {
+            if (!session.AuthenticatedUserId.HasValue)
+                return Unauth();
+
+            int amount = req.Price ?? 0;
+            if (amount <= 0)
+            {
+                return new ResponsePacket
+                {
+                    Success = false,
+                    Code = ErrorCodes.InvalidInput,
+                    Message = "Coin amount must be greater than zero."
+                };
+            }
+
+            var result = await repo.CongTruXuAsync(session.AuthenticatedUserId.Value, amount, token).ConfigureAwait(false);
+            if (!result.Success)
+            {
+                return new ResponsePacket
+                {
+                    Success = false,
+                    Code = result.Code,
+                    Message = result.Message,
+                    Coins = result.User?.Coins ?? 0
+                };
+            }
+
+            InventoryDto inv = await repo.LayKhoAsync(session.AuthenticatedUserId.Value, token).ConfigureAwait(false);
+            return new ResponsePacket
+            {
+                Success = true,
+                Code = ErrorCodes.Ok,
+                Message = result.Message,
+                Coins = result.User?.Coins ?? inv.Coins,
+                Inventory = inv
+            };
+        }
+        private static ResponsePacket HandleRoomStream(ClientSession session)
+        {
+            if (!session.AuthenticatedUserId.HasValue)
+                return Unauth();
+            ResponsePacket state = TcpGameRoomRegistry.State(session.AuthenticatedUserId.Value);
+            if (!state.Success)
+                return new ResponsePacket
+                {
+                    Success = false,
+                    Code = ErrorCodes.InvalidInput,
+                    Message = "Join a room before subscribing to room state."
+                };
+
+            return new ResponsePacket
+            {
+                Success = true,
+                Code = ErrorCodes.Ok,
+                Command = Commands.RoomStream,
+                RoomId = state.RoomId,
+                Message = "Room state stream started."
+            };
+        }
+
+        private static ResponsePacket AddRoomTransportInfo(
+            ClientSession session,
+            ResponsePacket response,
+            bool ensureSession = false)
+        {
+            if (!response.Success)
+                return response;
+
+            response.UdpPort = UdpPort;
+            response.Slot = response.SpawnIndex;
+            if (response.RoomId != null && !response.IsSpectator)
+            {
+                if (ensureSession && GameUdpTransport != null)
+                    response.UdpSessionId = GameUdpTransport.EnsureSession(session);
+                else
+                    response.UdpSessionId = session.UdpSessionId;
+            }
+            return response;
+        }
+
         private static ResponsePacket Unauth() => new()
         {
             Success = false,
@@ -618,7 +944,11 @@ namespace DanToPhong.Server
                 return Unauth();
             if (!string.IsNullOrWhiteSpace(request.MapName) && !MapNames.IsAllowed(request.MapName.Trim()))
                 return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Invalid map name." };
-            return TcpGameRoomRegistry.Create(session.AuthenticatedUserId.Value, session.AuthenticatedUsername, request);
+            return AddRoomTransportInfo(session, TcpGameRoomRegistry.Create(
+                session.AuthenticatedUserId.Value,
+                session.AuthenticatedUsername,
+                request,
+                session.AuthenticatedAvatarPath), ensureSession: true);
         }
 
         private static ResponsePacket HandleJoinGameRoom(ClientSession session, RequestPacket request)
@@ -627,14 +957,61 @@ namespace DanToPhong.Server
                 return Unauth();
             if (!RoomCodeRegex.IsMatch((request.RoomId ?? string.Empty).Trim()))
                 return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Invalid room code." };
-            return TcpGameRoomRegistry.Join(session.AuthenticatedUserId.Value, session.AuthenticatedUsername, request.RoomId!);
+            return AddRoomTransportInfo(session, TcpGameRoomRegistry.Join(
+                session.AuthenticatedUserId.Value,
+                session.AuthenticatedUsername,
+                request.RoomId!,
+                session.AuthenticatedAvatarPath), ensureSession: true);
         }
 
-        private static ResponsePacket HandleLeaveGameRoom(ClientSession session)
+        private static async Task<ResponsePacket> HandleLeaveGameRoomAsync(
+            ClientSession session,
+            NguoiDungRepository repo,
+            CancellationToken token)
         {
             if (!session.AuthenticatedUserId.HasValue)
                 return Unauth();
-            return TcpGameRoomRegistry.Leave(session.AuthenticatedUserId.Value);
+            int userId = session.AuthenticatedUserId.Value;
+            ResponsePacket response = TcpGameRoomRegistry.Leave(userId);
+            TcpGameRoomRegistry.CloseRoomStateSubscriptions(userId);
+            if (response.Success)
+            {
+                RemoveUserUdpSessions(userId);
+                await AwardWinnerIfNeededAsync(response.WinnerUserId ?? userId, repo, token).ConfigureAwait(false);
+            }
+            return response;
+        }
+
+        private static ResponsePacket HandleSetRoomMap(ClientSession session, RequestPacket request)
+        {
+            if (!session.AuthenticatedUserId.HasValue)
+                return Unauth();
+            return TcpGameRoomRegistry.SetMap(session.AuthenticatedUserId.Value, request.MapName);
+        }
+
+        private static async Task<ResponsePacket> HandleSetRoomCarAsync(
+            ClientSession session,
+            RequestPacket request,
+            NguoiDungRepository repo,
+            CancellationToken token)
+        {
+            if (!session.AuthenticatedUserId.HasValue)
+                return Unauth();
+
+            int vehicleIndex = request.VehicleIndex ?? -1;
+            if (vehicleIndex is < 0 or > 24)
+                return new ResponsePacket
+                {
+                    Success = false,
+                    Code = ErrorCodes.InvalidInput,
+                    Message = "Vehicle index must be between 0 and 24."
+                };
+
+            InventoryDto inventory = await repo.LayKhoAsync(session.AuthenticatedUserId.Value, token).ConfigureAwait(false);
+            bool ownsVehicle = inventory.Items.Any(item =>
+                string.Equals(item.Category, "Scooter", StringComparison.Ordinal) &&
+                item.ItemIndex == vehicleIndex);
+            return TcpGameRoomRegistry.SetCar(session.AuthenticatedUserId.Value, vehicleIndex, ownsVehicle);
         }
 
         private static ResponsePacket HandleReturnToLobby(ClientSession session)
@@ -648,16 +1025,29 @@ namespace DanToPhong.Server
         {
             if (!session.AuthenticatedUserId.HasValue)
                 return Unauth();
-            return TcpGameRoomRegistry.State(session.AuthenticatedUserId.Value);
+            ResponsePacket state = TcpGameRoomRegistry.State(session.AuthenticatedUserId.Value);
+            return AddRoomTransportInfo(session, state, ensureSession: true);
         }
 
         private static ResponsePacket HandleStartGameRoom(ClientSession session, RequestPacket request)
         {
             if (!session.AuthenticatedUserId.HasValue)
                 return Unauth();
-            if (!string.IsNullOrWhiteSpace(request.MapName) && !MapNames.IsAllowed(request.MapName.Trim()))
-                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Invalid map name." };
             return TcpGameRoomRegistry.Start(session.AuthenticatedUserId.Value, request);
+        }
+
+        private static ResponsePacket HandleRaceReady(ClientSession session, RequestPacket request)
+        {
+            if (!session.AuthenticatedUserId.HasValue)
+                return Unauth();
+            if (!request.IsReady.HasValue)
+                return new ResponsePacket
+                {
+                    Success = false,
+                    Code = ErrorCodes.InvalidInput,
+                    Message = "READY requires isReady."
+                };
+            return TcpGameRoomRegistry.SetRaceReady(session.AuthenticatedUserId.Value, request.IsReady.Value);
         }
 
         private static ResponsePacket HandleReportRoomScene(ClientSession session, RequestPacket request)
@@ -794,13 +1184,21 @@ namespace DanToPhong.Server
             return response;
         }
 
-        private static ResponsePacket HandleGameSpectate(ClientSession session, RequestPacket request)
+        private static async Task<ResponsePacket> HandleGameSpectateAsync(
+            ClientSession session,
+            RequestPacket request,
+            NguoiDungRepository repo,
+            CancellationToken token)
         {
             if (!session.AuthenticatedUserId.HasValue)
                 return Unauth();
             if (!RoomCodeRegex.IsMatch((request.RoomId ?? string.Empty).Trim()))
                 return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Invalid room code." };
-            return TcpGameRoomRegistry.Spectate(session.AuthenticatedUserId.Value, request.RoomId!);
+            int userId = session.AuthenticatedUserId.Value;
+            ResponsePacket response = TcpGameRoomRegistry.Spectate(userId, request.RoomId!);
+            if (response.Success)
+                await AwardWinnerIfNeededAsync(userId, repo, token).ConfigureAwait(false);
+            return response;
         }
 
         private static ResponsePacket HandleGameReconnect(ClientSession session, RequestPacket request)
@@ -840,6 +1238,38 @@ namespace DanToPhong.Server
             if (transport == null)
                 return new ResponsePacket { Success = false, Code = ErrorCodes.ServerError, Message = "UDP movement transport is unavailable." };
             return transport.Bind(session);
+        }
+
+        private static async Task<ResponsePacket> HandleGameStateAsync(
+            ClientSession session,
+            RequestPacket request,
+            NguoiDungRepository repo,
+            CancellationToken token)
+        {
+            if (!session.AuthenticatedUserId.HasValue)
+                return Unauth();
+            if (!session.UdpSessionId.HasValue ||
+                request.UdpSessionId != session.UdpSessionId ||
+                !request.UdpSequence.HasValue || request.UdpSequence.Value is < 0 or > ushort.MaxValue ||
+                !request.PositionX.HasValue || !request.PositionY.HasValue || !request.PositionZ.HasValue ||
+                !request.RotationY.HasValue || !request.Speed.HasValue ||
+                !request.IsEliminated.HasValue)
+                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Invalid TCP fallback state." };
+
+            int userId = session.AuthenticatedUserId.Value;
+            ResponsePacket response = AddRoomTransportInfo(session, TcpGameRoomRegistry.SubmitClientState(
+                userId,
+                (ushort)request.UdpSequence.Value,
+                request.PositionX.Value,
+                request.PositionY.Value,
+                request.PositionZ.Value,
+                request.RotationY.Value,
+                request.Speed.Value,
+                request.IsEliminated.Value));
+            await AwardWinnerIfNeededAsync(userId, repo, token).ConfigureAwait(false);
+            if (response.GameFinished && response.WinnerUserId == userId)
+                response.Inventory = await repo.LayKhoAsync(userId, token).ConfigureAwait(false);
+            return response;
         }
 
         private static ResponsePacket HandleChatSend(ClientSession session, RequestPacket request)
@@ -883,9 +1313,9 @@ namespace DanToPhong.Server
             {
                 try
                 {
-                    await repo.AwardRaceWinnerAsync(
+                    int coins = await repo.AwardRaceWinnerAsync(
                         matchId, winnerUserId, TcpGameRoomRegistry.WinnerRewardCoins, token).ConfigureAwait(false);
-                    TcpGameRoomRegistry.CompleteWinnerReward(roomCode, succeeded: true);
+                    TcpGameRoomRegistry.CompleteWinnerReward(roomCode, succeeded: true, coins: coins);
                 }
                 catch
                 {
@@ -900,19 +1330,22 @@ namespace DanToPhong.Server
             int? userId = session.AuthenticatedUserId;
             if (userId.HasValue)
             {
+                RemoveUserUdpSessions(userId.Value);
                 await state.RevokeUserTokensAsync(userId.Value, token).ConfigureAwait(false);
                 foreach (ClientSession active in ActiveSessions.Values.Where(s => s.AuthenticatedUserId == userId.Value && s != session))
                 {
                     active.AuthenticatedUserId = null;
                     active.AuthenticatedUsername = null;
+                    active.AuthenticatedAvatarPath = null;
                     active.AuthToken = null;
                     try { active.Client.Close(); } catch { }
                 }
-                RoomRegistry.RemoveByOwner(userId.Value);
+                TcpGameRoomRegistry.CloseRoomStateSubscriptions(userId.Value);
                 TcpGameRoomRegistry.RemoveUser(userId.Value);
             }
             session.AuthenticatedUserId = null;
             session.AuthenticatedUsername = null;
+            session.AuthenticatedAvatarPath = null;
             session.AuthToken = null;
             return new ResponsePacket
             {
@@ -1011,7 +1444,7 @@ namespace DanToPhong.Server
             }
 
             string remoteAddress = session.Client.Client.RemoteEndPoint is IPEndPoint endpoint
-                ? endpoint.Address.ToString()
+                ? NormalizeRemoteAddress(endpoint.Address).ToString()
                 : "unknown";
             string limiterKey = $"{username.ToUpperInvariant()}|{remoteAddress}";
             if (!await state.TryBeginLoginAttemptAsync(limiterKey, MaxLoginAttemptsPerWindow, LoginAttemptWindow, LoginLockDuration, token).ConfigureAwait(false))
@@ -1080,15 +1513,25 @@ namespace DanToPhong.Server
             }
         }
 
-        private static async Task<ResponsePacket> HandleAuthTokenAsync(ClientSession session, RequestPacket req, ServerStateRepository state, CancellationToken token)
+        private static async Task<ResponsePacket> HandleAuthTokenAsync(
+            ClientSession session,
+            RequestPacket req,
+            NguoiDungRepository repo,
+            ServerStateRepository state,
+            CancellationToken token)
         {
             if (!string.IsNullOrEmpty(req.Token))
             {
                 var stored = await state.ValidateTokenAsync(req.Token, token).ConfigureAwait(false);
                 if (stored.HasValue)
                 {
+                    UserInfoDto? user = await repo.LayThongTinTheoIdAsync(stored.Value.UserId, token).ConfigureAwait(false);
+                    if (user == null)
+                        return new ResponsePacket { Success = false, Code = ErrorCodes.AuthFailed, Message = "User not found." };
+
                     session.AuthenticatedUserId = stored.Value.UserId;
                     session.AuthenticatedUsername = stored.Value.Username;
+                    session.AuthenticatedAvatarPath = user.AvatarPath;
                     session.AuthToken = req.Token;
                     return new ResponsePacket { Success = true, Code = ErrorCodes.Ok, Message = "OK" };
                 }
@@ -1131,8 +1574,9 @@ namespace DanToPhong.Server
                 string code = RandomNumberGenerator.GetInt32(100000, 1000000).ToString("D6");
                 try
                 {
-                    await state.SaveVerificationCodeAsync(key, code, DateTime.UtcNow.AddMinutes(10), token).ConfigureAwait(false);
-                    reservation.Enqueue(email, code, passwordReset: true);
+                    DateTime expiresAt = DateTime.UtcNow.Add(VerificationCodeLifetime);
+                    await state.SaveVerificationCodeAsync(key, code, expiresAt, token).ConfigureAwait(false);
+                    reservation.Enqueue(email, code, passwordReset: true, expiresAt: expiresAt);
                 }
                 catch (Exception ex)
                 {
@@ -1168,8 +1612,9 @@ namespace DanToPhong.Server
                     string code = RandomNumberGenerator.GetInt32(100000, 1000000).ToString("D6");
                     try
                     {
-                        await state.SaveVerificationCodeAsync(key, code, DateTime.UtcNow.AddMinutes(10), token).ConfigureAwait(false);
-                        reservation.Enqueue(email, code, passwordReset: false);
+                        DateTime expiresAt = DateTime.UtcNow.Add(VerificationCodeLifetime);
+                        await state.SaveVerificationCodeAsync(key, code, expiresAt, token).ConfigureAwait(false);
+                        reservation.Enqueue(email, code, passwordReset: false, expiresAt: expiresAt);
                     }
                     catch (Exception ex)
                     {
@@ -1315,45 +1760,10 @@ namespace DanToPhong.Server
             };
         }
 
-        private static async Task<ResponsePacket> HandleUpsertRoomAsync(
-            ClientSession session, RequestPacket req, NguoiDungRepository repo, CancellationToken token)
-        {
-            if (!session.AuthenticatedUserId.HasValue) return Unauth();
-
-            string code = (req.RoomId ?? "").Trim();
-            int cur = req.PlayerCount ?? 0, max = req.MaxPlayers ?? 0;
-            if (!RoomCodeRegex.IsMatch(code) || cur < 0 || cur > 4 || max < 1 || max > 4)
-                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Invalid room." };
-
-            int uid = session.AuthenticatedUserId.Value;
-            string? host = RoomRegistry.HostNameIfOwned(code, uid);
-            if (host == null)
-            {
-                UserInfoDto? u = await repo.LayThongTinTheoIdAsync(uid, token).ConfigureAwait(false);
-                host = u == null ? "?" : string.IsNullOrEmpty(u.RacerId) ? u.Username : $"{u.Username} #{u.RacerId}";
-            }
-
-            if (!RoomRegistry.Upsert(code, uid, host, cur, max, req.IsRacing ?? false))
-                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Room code is already registered by another host." };
-            return new ResponsePacket { Success = true, Code = ErrorCodes.Ok, Message = "OK" };
-        }
-
-        private static ResponsePacket HandleRemoveRoom(ClientSession session, RequestPacket req)
-        {
-            if (!session.AuthenticatedUserId.HasValue) return Unauth();
-            string code = (req.RoomId ?? "").Trim();
-            if (RoomCodeRegex.IsMatch(code)) RoomRegistry.Remove(code, session.AuthenticatedUserId.Value);
-            return new ResponsePacket { Success = true, Code = ErrorCodes.Ok, Message = "OK" };
-        }
-
         private static ResponsePacket HandleListRooms(ClientSession session)
         {
             if (!session.AuthenticatedUserId.HasValue) return Unauth();
-            List<RoomDto> rooms = RoomRegistry.List()
-                .Concat(TcpGameRoomRegistry.ListRooms())
-                .GroupBy(room => room.Code, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
-                .ToList();
+            List<RoomDto> rooms = TcpGameRoomRegistry.ListRooms();
             return new ResponsePacket { Success = true, Code = ErrorCodes.Ok, Message = "OK", Rooms = rooms };
         }
 
@@ -1369,7 +1779,7 @@ namespace DanToPhong.Server
 
             UserInfoDto? target = await repo.TimNguoiChoiAsync(key, token).ConfigureAwait(false);
             if (target == null)
-                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Player not found." };
+                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Player not found" };
             if (target.UserId == session.AuthenticatedUserId.Value)
                 return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "You cannot invite yourself." };
             if (!TcpGameRoomRegistry.CanInvite(session.AuthenticatedUserId.Value, target.UserId, code))
@@ -1383,7 +1793,7 @@ namespace DanToPhong.Server
             {
                 Success = ok,
                 Code = ok ? ErrorCodes.Ok : ErrorCodes.InvalidInput,
-                Message = ok ? $"Invite sent to {target.Username}." : "That player has too many pending invites."
+                Message = ok ? $"Invite sent to {target.Username}" : "That player has too many pending invites."
             };
         }
 
@@ -1595,11 +2005,12 @@ namespace DanToPhong.Server
                 UserInfoDto? user = await repo.LayThongTinAsync(username, token).ConfigureAwait(false);
                 if (user != null)
                 {
-                    RoomRegistry.RemoveByOwner(user.UserId);
+                    TcpGameRoomRegistry.CloseRoomStateSubscriptions(user.UserId);
                     foreach (ClientSession active in ActiveSessions.Values.Where(s => s.AuthenticatedUserId == user.UserId))
                     {
                         active.AuthenticatedUserId = null;
                         active.AuthenticatedUsername = null;
+                        active.AuthenticatedAvatarPath = null;
                         active.AuthToken = null;
                         try { active.Client.Close(); } catch { }
                     }

@@ -1,0 +1,8 @@
+{
+  "host": "YOUR_STABLE_DNS_NAME",
+  "port": 9000,
+  "udpPort": 9000,
+  "useTls": true,
+  "certificateThumbprintSha256": "REPLACE_WITH_VERIFIED_64_HEX_SHA256_PIN",
+  "gameDirectory": "Game"
+}

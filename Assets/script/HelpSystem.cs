@@ -4,6 +4,11 @@ using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
+#endif
+
 public class HelpSystem : MonoBehaviour
 {
     private const float HELP_LEFT = 28f;
@@ -279,7 +284,10 @@ public class HelpSystem : MonoBehaviour
             FindObjectsSortMode.None))
         {
             if (h != null && h.gameObject.scene == scene)
+            {
+                hienTai = h;
                 return;
+            }
         }
 
         GameObject go = new GameObject("HelpSystem");
@@ -288,12 +296,22 @@ public class HelpSystem : MonoBehaviour
         go.AddComponent<HelpSystem>().XayDung(scene.name, nd);
     }
 
+    private static bool NhanPhimF1()
+    {
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        return Keyboard.current != null && Keyboard.current.f1Key.wasPressedThisFrame;
+#elif ENABLE_INPUT_SYSTEM
+        bool newInput = Keyboard.current != null && Keyboard.current.f1Key.wasPressedThisFrame;
+        return newInput || Input.GetKeyDown(KeyCode.F1);
+#else
+        return Input.GetKeyDown(KeyCode.F1);
+#endif
+    }
+
     private void Update()
     {
-#if ENABLE_LEGACY_INPUT_MANAGER
-        if (Input.GetKeyDown(KeyCode.F1))
+        if (NhanPhimF1())
             Chuyen();
-#endif
     }
 
     private void OnDisable()
@@ -600,6 +618,9 @@ public class HelpSystem : MonoBehaviour
         Giang(dongChu.rectTransform, 0f, 0f, 0f, 0f);
 
         panel.SetActive(false);
+
+        if (nd.laGame)
+            TaoNutXemThemTutorial();
     }
 
     private void TaoNutXemThemTutorial()
@@ -618,6 +639,7 @@ public class HelpSystem : MonoBehaviour
         }
 
         if (tutorial == null) return;
+        if (tutorial.Find("NutXemThemHelp") != null) return;
 
         // Tìm nút START RACE (cùng cách chấm điểm như GameManager)
         RectTransform nutStart = null;
@@ -715,13 +737,26 @@ public class HelpSystem : MonoBehaviour
         if (FindFirstObjectByType<EventSystem>() != null)
             return;
 
-#if ENABLE_LEGACY_INPUT_MANAGER
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        GameObject es = new GameObject(
+            "EventSystem",
+            typeof(EventSystem),
+            typeof(InputSystemUIInputModule)
+        );
+        DontDestroyOnLoad(es);
+#elif ENABLE_INPUT_SYSTEM
+        GameObject es = new GameObject(
+            "EventSystem",
+            typeof(EventSystem),
+            typeof(InputSystemUIInputModule)
+        );
+        DontDestroyOnLoad(es);
+#else
         GameObject es = new GameObject(
             "EventSystem",
             typeof(EventSystem),
             typeof(StandaloneInputModule)
         );
-
         DontDestroyOnLoad(es);
 #endif
     }

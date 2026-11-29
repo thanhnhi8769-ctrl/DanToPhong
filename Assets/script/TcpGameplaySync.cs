@@ -1,35 +1,75 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using Unity.Cinemachine;
+using TMPro;
+using UnityEngine.UI;
 
 public sealed class TcpGameplaySync : MonoBehaviour
 {
-    private const float InterpolationDelaySeconds = 0.1f;
-    private const float StalePlayerSeconds = 3f;
     private readonly Dictionary<int, PlayerReplica> replicas = new Dictionary<int, PlayerReplica>();
-    private readonly IStateChannel stateChannel = new TcpStateChannel();
+    private readonly Dictionary<int, int> userBySlot = new Dictionary<int, int>();
+    private NetClient stateChannel;
     private readonly UdpMovementChannel udpChannel = new UdpMovementChannel();
     private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
     private GameObject localCar;
-    private int localVehicleIndex;
     private int tickRate = 20;
     private bool configured;
+    private bool raceNetworkingStarted;
     private float nextWarningTime;
-    private uint clientTick;
+    private ushort clientSequence;
     private bool finishEventRaised;
     private bool streamReady;
     private bool streamStarting;
     private float nextStreamAttempt;
-    private float nextUdpAttempt;
     private bool udpReady;
     private bool udpStarting;
+    private bool tcpFallback;
+    private uint udpSessionId;
+    private int udpPort;
+    private TextMeshProUGUI transportStatus;
+    private GameManager gameManager;
+    private bool eliminationStateSent;
 
     public static event Action<string> GameFinished;
+    public static event Action<Resp> GameResultReceived;
     public static event Action<int> CheckpointCollected;
     public static event Action<string> PlayerEliminated;
+    public static event Action<string, string> PlayerDisconnected;
+    public static event Action<int, int> RoomReadyCountChanged;
+    public static int SoNguoiTrongPhong { get; private set; }
+    public static int SoNguoiSanSang { get; private set; }
+
+    public static void UpdateReadyCounts(Resp response)
+    {
+        if (response == null || response.roomPlayers == null) return;
+        int dem = 0, demSanSang = 0;
+        foreach (RoomPlayerDto p in response.roomPlayers)
+        {
+            if (p == null) continue;
+            dem++;
+            if (p.isRaceReady) demSanSang++;
+        }
+        if (dem != SoNguoiTrongPhong || demSanSang != SoNguoiSanSang)
+        {
+            SoNguoiTrongPhong = dem;
+            SoNguoiSanSang = demSanSang;
+            RoomReadyCountChanged?.Invoke(SoNguoiSanSang, SoNguoiTrongPhong);
+        }
+    }
+
+    private NetClient StateChannel
+    {
+        get
+        {
+            if (stateChannel == null)
+                stateChannel = NetClient.GetOrCreate();
+            return stateChannel;
+        }
+    }
 
     public void ConfigureLocalCar(GameObject car, int vehicleIndex, int updatesPerSecond)
     {
@@ -38,14 +78,110 @@ public sealed class TcpGameplaySync : MonoBehaviour
 
         configured = true;
         localCar = car;
-        localVehicleIndex = Mathf.Clamp(vehicleIndex, 0, 100);
         tickRate = Mathf.Clamp(updatesPerSecond, 15, 20);
+
+        scooter controls = localCar.GetComponent<scooter>();
         Rigidbody body = localCar.GetComponent<Rigidbody>();
         if (body != null)
         {
-            body.isKinematic = true;
-            body.useGravity = false;
+            bool lockPhysics = controls != null && controls.IsRemoteControlled;
+            body.isKinematic = lockPhysics;
+            if (lockPhysics)
+                body.useGravity = false;
         }
+    }
+    
+
+    public void ConfigureRoomState(Resp response)
+    {
+        if (response == null)
+            return;
+
+        udpSessionId = response.udpSessionId;
+        udpPort = response.udpPort > 0 ? response.udpPort : LauncherArgs.UdpPort;
+        userBySlot.Clear();
+        if (response.roomPlayers != null)
+        {
+            foreach (RoomPlayerDto player in response.roomPlayers)
+            {
+                if (player != null && player.userId != 0 && player.spawnIndex is >= 0 and <= 3)
+                    userBySlot[player.spawnIndex] = player.userId;
+            }
+        }
+
+        int dem = 0;
+        int demSanSang = 0;
+        if (response.roomPlayers != null)
+        {
+            foreach (RoomPlayerDto p in response.roomPlayers)
+            {
+                if (p == null)
+                    continue;
+                dem++;
+                if (p.isRaceReady)
+                    demSanSang++;
+            }
+        }
+        SoNguoiTrongPhong = dem;
+        SoNguoiSanSang = demSanSang;
+        RoomReadyCountChanged?.Invoke(SoNguoiSanSang, SoNguoiTrongPhong);
+        Debug.Log($"[TCP gameplay] Số người trong phòng: {dem} (Sẵn sàng: {demSanSang}/{dem})");
+
+        if (udpSessionId != 0 && !udpReady && !udpStarting && !tcpFallback)
+        {
+            udpStarting = true;
+            _ = InitializeUdpChannelAsync(lifetime.Token);
+        }
+
+        if (response.roomPlayers != null)
+        {
+            foreach (RoomPlayerDto player in response.roomPlayers)
+            {
+                if (player == null || player.userId == 0 || IsLocalUser(player.username))
+                    continue;
+
+                PlayerReplica replica = GetReplica(player.userId, null, false);
+                if (replica.Object == null)
+                {
+                    var fallbackState = new GamePlayerDto
+                    {
+                        userId = player.userId,
+                        username = player.username,
+                        spawnIndex = player.spawnIndex,
+                        vehicleIndex = player.vehicleIndex
+                    };
+                    replica.Object = CreateRemoteCar(fallbackState);
+                }
+            }
+        }
+
+        if (response.gamePlayers == null)
+            return;
+
+        foreach (GamePlayerDto state in response.gamePlayers)
+        {
+            if (state == null || state.userId == 0 || IsLocalUser(state.username))
+                continue;
+
+            PlayerReplica replica = GetReplica(state.userId, null, false);
+            if (replica.Object == null)
+                replica.Object = CreateRemoteCar(state);
+            if (replica.Object == null)
+                continue;
+
+            AddRemoteState(replica, state);
+        }
+    }
+
+    public void BeginRaceNetworking()
+    {
+        if (!configured || raceNetworkingStarted || localCar == null)
+            return;
+
+        raceNetworkingStarted = true;
+        EnsureStatusLabel();
+        if (udpSessionId == 0)
+            tcpFallback = true;
         _ = SendInputLoopAsync(lifetime.Token);
     }
 
@@ -57,9 +193,9 @@ public sealed class TcpGameplaySync : MonoBehaviour
         _ = SpectatorStreamLoopAsync(lifetime.Token);
     }
 
-    public System.Threading.Tasks.Task<Resp> SendGameEventAsync(Req gameEvent)
+    public Task<Resp> SendGameEventAsync(Req gameEvent)
     {
-        return stateChannel.SendEventAsync(gameEvent);
+        return StateChannel.SendEventAsync(gameEvent);
     }
 
     private async Task SendInputLoopAsync(CancellationToken token)
@@ -67,7 +203,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
         float interval = 1f / tickRate;
         try
         {
-            while (configured && localCar != null && !token.IsCancellationRequested)
+            while (this != null && configured && localCar != null && !token.IsCancellationRequested)
             {
                 if (ServerClient.Ready)
                 {
@@ -76,7 +212,8 @@ public sealed class TcpGameplaySync : MonoBehaviour
                         streamStarting = true;
                         try
                         {
-                            await stateChannel.StartReceivingAsync();
+                            await StateChannel.StartReceivingAsync();
+                            if (this == null || token.IsCancellationRequested) return;
                             streamReady = true;
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -94,43 +231,24 @@ public sealed class TcpGameplaySync : MonoBehaviour
                         }
                     }
 
-                    if (!udpReady && !udpStarting && Time.unscaledTime >= nextUdpAttempt)
-                    {
-                        udpStarting = true;
-                        try
-                        {
-                            await udpChannel.BindAsync(token);
-                            clientTick = udpChannel.InitialSequence - 1;
-                            udpReady = true;
-                        }
-                        catch (OperationCanceledException) when (token.IsCancellationRequested)
-                        {
-                            return;
-                        }
-                        catch (Exception ex)
-                        {
-                            nextUdpAttempt = Time.unscaledTime + 5f;
-                            Debug.LogWarning("[UDP gameplay] Movement bind failed: " + ex.GetType().Name);
-                        }
-                        finally
-                        {
-                            udpStarting = false;
-                        }
-                    }
+                    if (this == null || token.IsCancellationRequested || localCar == null)
+                        return;
 
-                    if (udpReady)
+                    if (udpReady || tcpFallback)
                     {
                         try
                         {
-                            scooter controls = localCar.GetComponent<scooter>();
-                            await udpChannel.SendInputAsync(
-                                ++clientTick,
-                                controls != null ? controls.NetworkThrottle : 0f,
-                                controls != null ? controls.NetworkSteer : 0f,
-                                false,
-                                localVehicleIndex,
-                                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                                token);
+                            ushort sequence = unchecked(++clientSequence);
+                            ReadLocalState(out Vector3 position, out float yaw, out float speed, out bool eliminated);
+                            if (!eliminated || !eliminationStateSent)
+                            {
+                                if (udpReady)
+                                    await udpChannel.SendStateAsync(sequence, position.x, position.y, position.z,
+                                        yaw, speed, eliminated, token);
+                                else
+                                    await SendTcpStateAsync(sequence, position, yaw, speed, eliminated);
+                                eliminationStateSent |= eliminated;
+                            }
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested)
                         {
@@ -140,11 +258,11 @@ public sealed class TcpGameplaySync : MonoBehaviour
                         {
                             udpChannel.Dispose();
                             udpReady = false;
-                            nextUdpAttempt = Time.unscaledTime + 5f;
-                            if (Time.unscaledTime >= nextWarningTime)
+                            tcpFallback = true;
+                            if (this != null && Time.unscaledTime >= nextWarningTime)
                             {
                                 nextWarningTime = Time.unscaledTime + 5f;
-                                Debug.LogWarning("[UDP gameplay] Movement send failed; will rebind: " + ex.GetType().Name);
+                                Debug.LogWarning("[UDP gameplay] State send failed; using TCP fallback: " + ex.GetType().Name);
                             }
                         }
                     }
@@ -164,18 +282,47 @@ public sealed class TcpGameplaySync : MonoBehaviour
         }
     }
 
+    private async Task InitializeUdpChannelAsync(CancellationToken token)
+    {
+        try
+        {
+            bool bound = await udpChannel.BindAsync(udpSessionId, udpPort, token);
+            if (this == null || token.IsCancellationRequested) return;
+            udpReady = bound;
+            tcpFallback = !udpReady;
+            if (tcpFallback)
+            {
+                udpChannel.Dispose();
+                Debug.LogWarning("[UDP gameplay] HELLO timed out; using TCP fallback.");
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            tcpFallback = true;
+            Debug.LogWarning("[UDP gameplay] HELLO handshake failed; using TCP fallback: " + ex.GetType().Name);
+        }
+        finally
+        {
+            udpStarting = false;
+        }
+    }
+
     private async Task SpectatorStreamLoopAsync(CancellationToken token)
     {
         try
         {
-            while (configured && !token.IsCancellationRequested)
+            while (this != null && configured && !token.IsCancellationRequested)
             {
                 if (ServerClient.Ready && !streamReady && !streamStarting && Time.unscaledTime >= nextStreamAttempt)
                 {
                     streamStarting = true;
                     try
                     {
-                        await stateChannel.StartReceivingAsync();
+                        await StateChannel.StartReceivingAsync();
+                        if (this == null || token.IsCancellationRequested) return;
                         streamReady = true;
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -209,69 +356,117 @@ public sealed class TcpGameplaySync : MonoBehaviour
 
     private void ApplySnapshot(Resp response)
     {
-        if (response.gameFinished && !finishEventRaised)
-            RaiseGameFinished(response.winnerUsername);
+        if (response == null)
+            return;
+
+        if (response.roomPlayers != null)
+        {
+            int dem = 0;
+            int demSanSang = 0;
+            foreach (RoomPlayerDto p in response.roomPlayers)
+            {
+                if (p == null)
+                    continue;
+                dem++;
+                if (p.isRaceReady)
+                    demSanSang++;
+            }
+            if (dem != SoNguoiTrongPhong || demSanSang != SoNguoiSanSang)
+            {
+                SoNguoiTrongPhong = dem;
+                SoNguoiSanSang = demSanSang;
+                RoomReadyCountChanged?.Invoke(SoNguoiSanSang, SoNguoiTrongPhong);
+            }
+        }
+
         if (response.gamePlayers == null)
             return;
 
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         foreach (GamePlayerDto state in response.gamePlayers)
         {
-            if (state == null || string.IsNullOrWhiteSpace(state.username))
+            if (state == null || state.userId == 0 || string.IsNullOrWhiteSpace(state.username) ||
+                IsLocalUser(state.username))
                 continue;
 
-            PlayerReplica replica = GetReplica(state.userId, null, false);
-            if (state.sequence <= replica.LastSequence)
-                continue;
-            replica.LastSequence = state.sequence;
-
-            if (string.Equals(state.username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
+            if (state.isDisconnected)
             {
-                replica.Object = localCar;
-                replica.IsLocal = true;
-                AddSample(replica, state, now);
+                RemoveRemotePlayer(state.userId);
                 continue;
             }
 
+            PlayerReplica replica = GetReplica(state.userId, null, false);
             if (replica.Object == null)
             {
-                GameObject prefab = Resources.Load<GameObject>("Scooter");
-                if (prefab == null)
-                {
-                    Debug.LogError("[TCP gameplay] Resources/Scooter prefab is missing.");
+                replica.Object = CreateRemoteCar(state);
+                if (replica.Object == null)
                     return;
-                }
-
-                GameObject remote = Instantiate(prefab);
-                remote.name = "XE_REMOTE_" + state.username;
-                scooter controller = remote.GetComponent<scooter>();
-                if (controller != null)
-                {
-                    controller.SetRemoteControlled(true);
-                    controller.enabled = false;
-                    controller.ApDungMauXe(state.vehicleIndex);
-                }
-                Rigidbody body = remote.GetComponent<Rigidbody>();
-                if (body != null)
-                {
-                    body.isKinematic = true;
-                    body.useGravity = false;
-                }
-                replica.Object = remote;
                 if (LauncherArgs.IsSpectating)
                 {
                     CinemachineCamera camera = FindFirstObjectByType<CinemachineCamera>();
                     if (camera != null)
                     {
-                        Transform followTarget = remote.transform.Find("pointFollowTarget");
-                        camera.Target.TrackingTarget = followTarget != null ? followTarget : remote.transform;
+                        Transform followTarget = replica.Object.transform.Find("pointFollowTarget");
+                        camera.Target.TrackingTarget = followTarget != null ? followTarget : replica.Object.transform;
                     }
                 }
             }
 
-            AddSample(replica, state, now);
-            replica.LastSeenTime = Time.unscaledTime;
+            if (replica.Object != null)
+            {
+                AddRemoteState(replica, state);
+                RemoteCarController controller = replica.Object.GetComponent<RemoteCarController>();
+                if (controller != null)
+                    controller.SetEliminated(state.isEliminated);
+            }
         }
+    }
+
+    private GameObject CreateRemoteCar(GamePlayerDto state)
+    {
+        GameObject prefab = Resources.Load<GameObject>("Scooter");
+        if (prefab == null) { Debug.LogError("[TCP gameplay] Resources/Scooter prefab is missing."); return null; }
+
+        Vector3 position = new Vector3(state.positionX, state.positionY, state.positionZ);
+        Quaternion rotation = Quaternion.Euler(state.rotationX, state.rotationY, state.rotationZ);
+
+        if (position.sqrMagnitude < 0.0001f)
+        {
+            var gnm = FindFirstObjectByType<GameNetworkManager>();
+            if (gnm != null && gnm.spawnPoints != null &&
+                state.spawnIndex >= 0 && state.spawnIndex < gnm.spawnPoints.Length &&
+                gnm.spawnPoints[state.spawnIndex] != null)
+            {
+                Transform sp = gnm.spawnPoints[state.spawnIndex];
+                position = sp.position + Vector3.up * 0.1f;
+                rotation = sp.rotation;
+            }
+            else if (localCar != null)
+                position = localCar.transform.position + localCar.transform.right * (1.8f * Math.Max(1, state.spawnIndex + 1));
+        }
+
+        GameObject remote = Instantiate(prefab, position, rotation);
+        remote.name = "RemoteCar_" + state.userId + "_" + state.username;
+
+        scooter controller = remote.GetComponent<scooter>();
+        if (controller != null)
+        {
+            controller.SetRemoteControlled(true);
+            controller.enabled = false;
+            controller.ApDungMauXe(Mathf.Clamp(state.vehicleIndex, 0, 24));
+        }
+
+        foreach (var rb in remote.GetComponentsInChildren<Rigidbody>(true))
+        {
+            rb.isKinematic = true;
+            rb.useGravity = false;
+        }
+        foreach (var c in remote.GetComponentsInChildren<Collider>(true))
+            c.enabled = false;
+        foreach (var h in remote.GetComponentsInChildren<XuLyVaChamChoXe>(true))
+            h.enabled = false;
+
+        remote.AddComponent<RemoteCarController>();
+        return remote;
     }
 
     private PlayerReplica GetReplica(int userId, GameObject target, bool isLocal)
@@ -288,53 +483,48 @@ public sealed class TcpGameplaySync : MonoBehaviour
         return replica;
     }
 
-    private static void AddSample(PlayerReplica replica, GamePlayerDto state, long receivedAt)
+    private static void AddRemoteState(PlayerReplica replica, GamePlayerDto state)
     {
-        long timestamp = state.serverTimestampMs > 0 ? state.serverTimestampMs : receivedAt;
-        var sample = new PoseSample(
-            timestamp,
+        Vector3 pos = new Vector3(state.positionX, state.positionY, state.positionZ);
+        if (pos.sqrMagnitude < 0.0001f) return;
+        RemoteCarController controller = replica.Object.GetComponent<RemoteCarController>();
+        if (controller == null)
+            controller = replica.Object.AddComponent<RemoteCarController>();
+        float speed = Mathf.Sqrt(state.velocityX * state.velocityX + state.velocityZ * state.velocityZ);
+        controller.AddState(
+            unchecked((ushort)state.sequence),
+            state.serverTimestampMs,
             new Vector3(state.positionX, state.positionY, state.positionZ),
-            Quaternion.Euler(state.rotationX, state.rotationY, state.rotationZ));
-
-        if (replica.Samples.Count > 0 && replica.Samples[replica.Samples.Count - 1].TimestampMs == timestamp)
-            replica.Samples[replica.Samples.Count - 1] = sample;
-        else
-            replica.Samples.Add(sample);
-
-        while (replica.Samples.Count > 8)
-            replica.Samples.RemoveAt(0);
-        replica.LastSeenTime = Time.unscaledTime;
+            state.rotationY,
+            speed);
     }
 
     private void Update()
     {
-        while (stateChannel.TryDequeueEvent(out Resp gameEvent))
-            ApplyGameEvent(gameEvent);
-        while (stateChannel.TryDequeueSnapshot(out Resp snapshot))
-            ApplySnapshot(snapshot);
+        if (streamReady && stateChannel != null && !stateChannel.IsGameplayStreamConnected)
+        {
+            streamReady = false;
+            nextStreamAttempt = Time.unscaledTime + 1f;
+        }
 
-        long renderTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() -
-                          (long)(InterpolationDelaySeconds * 1000f);
+        if (stateChannel != null)
+        {
+            while (stateChannel.TryDequeueEvent(out Resp gameEvent))
+                ApplyGameEvent(gameEvent);
+            while (stateChannel.TryDequeueSnapshot(out Resp snapshot))
+                ApplySnapshot(snapshot);
+        }
+
+        ProcessUdpPeerStates();
+        UpdateTransportStatus();
         List<int> remove = null;
         foreach (KeyValuePair<int, PlayerReplica> pair in replicas)
         {
-            PlayerReplica replica = pair.Value;
-            if (replica.Object == null)
+            if (pair.Value.Object == null)
             {
                 if (remove == null) remove = new List<int>();
                 remove.Add(pair.Key);
-                continue;
             }
-
-            if (!replica.IsLocal && Time.unscaledTime - replica.LastSeenTime > StalePlayerSeconds)
-            {
-                Destroy(replica.Object);
-                if (remove == null) remove = new List<int>();
-                remove.Add(pair.Key);
-                continue;
-            }
-
-            ApplyInterpolatedPose(replica, renderTime);
         }
 
         if (remove != null)
@@ -344,103 +534,187 @@ public sealed class TcpGameplaySync : MonoBehaviour
         }
     }
 
-    private void ApplyGameEvent(Resp response)
+    private void ProcessUdpPeerStates()
     {
-        if (response.gameEvent == null)
-            return;
+        while (udpChannel.TryDequeuePacket(out byte[] datagram))
+        {
+            if (!DanToPhong.Protocol.UdpStatePacket.TryParse(datagram, out DanToPhong.Protocol.UdpStatePacket packet) ||
+                packet.Type != DanToPhong.Protocol.UdpPacketType.PeerState ||
+                packet.SessionId != udpSessionId)
+                continue;
 
-        if (string.Equals(response.gameEvent.type, "FINISH", StringComparison.OrdinalIgnoreCase))
-            RaiseGameFinished(response.gameEvent.username);
-        else if (string.Equals(response.gameEvent.type, "CHECKPOINT", StringComparison.OrdinalIgnoreCase) &&
-                 string.Equals(response.gameEvent.username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
-            CheckpointCollected?.Invoke(response.gameEvent.checkpointIndex);
-        else if (string.Equals(response.gameEvent.type, "PLAYER_ELIMINATED", StringComparison.OrdinalIgnoreCase) &&
-                 string.Equals(response.gameEvent.username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
-            PlayerEliminated?.Invoke(response.gameEvent.username);
+            if (!userBySlot.TryGetValue(packet.Slot, out int userId))
+                continue;
+
+            if (!replicas.TryGetValue(userId, out PlayerReplica replica) || replica.Object == null)
+                continue;
+
+            long serverNow = ClockSync.ServerNow();
+            uint lowServerNow = unchecked((uint)serverNow);
+            int timeDelta = unchecked((int)(packet.ServerTimeMs - lowServerNow));
+            long packetServerTime = Math.Clamp(serverNow + timeDelta, serverNow - 1000L, serverNow + 250L);
+            RemoteCarController controller = replica.Object.GetComponent<RemoteCarController>();
+            if (controller != null)
+            {
+                controller.AddState(packet.Sequence, packetServerTime,
+                    new Vector3(packet.X, packet.Y, packet.Z), packet.Yaw, packet.Speed);
+            }
+        }
     }
 
-    private void RaiseGameFinished(string username)
+    private async Task SendTcpStateAsync(
+        ushort sequence,
+        Vector3 position,
+        float yaw,
+        float speed,
+        bool eliminated)
+    {
+        Resp response = await ServerClient.CallAsync(new Req
+        {
+            command = "GAME_STATE",
+            udpSessionId = udpSessionId,
+            udpSequence = sequence,
+            positionX = position.x,
+            positionY = position.y,
+            positionZ = position.z,
+            rotationY = yaw,
+            speed = speed,
+            isEliminated = eliminated
+        });
+        if (response == null || !response.success)
+            throw new IOException("Server rejected TCP fallback state: " + (response != null ? response.message : "empty response"));
+    }
+
+    private void ReadLocalState(out Vector3 position, out float yaw, out float speed, out bool eliminated)
+    {
+        position = localCar.transform.position;
+        yaw = localCar.transform.eulerAngles.y;
+        Rigidbody body = localCar.GetComponent<Rigidbody>();
+        scooter controls = localCar.GetComponent<scooter>();
+        speed = controls != null ? controls.NetworkSpeed :
+            body != null ? body.linearVelocity.magnitude : 0f;
+        if (gameManager == null)
+            gameManager = FindFirstObjectByType<GameManager>();
+        eliminated = gameManager != null && gameManager.daBiLoai;
+    }
+
+    private void EnsureStatusLabel()
+    {
+        if (transportStatus != null)
+            return;
+
+        GameObject canvasObject = new GameObject("NetworkStatusCanvas");
+        Canvas canvas = canvasObject.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 100;
+        canvasObject.AddComponent<CanvasScaler>();
+
+        GameObject labelObject = new GameObject("NetworkStatus");
+        labelObject.transform.SetParent(canvas.transform, false);
+        RectTransform rect = labelObject.GetComponent<RectTransform>();
+        rect.anchorMin = Vector2.one;
+        rect.anchorMax = Vector2.one;
+        rect.pivot = Vector2.one;
+        rect.anchoredPosition = new Vector2(-20f, -20f);
+        rect.sizeDelta = new Vector2(280f, 42f);
+        transportStatus = labelObject.AddComponent<TextMeshProUGUI>();
+        transportStatus.alignment = TextAlignmentOptions.TopRight;
+        transportStatus.fontSize = 22f;
+        transportStatus.color = Color.white;
+        transportStatus.raycastTarget = false;
+        transportStatus.text = "UDP: CONNECTING";
+    }
+
+    private void UpdateTransportStatus()
+    {
+        if (transportStatus == null)
+            return;
+        transportStatus.text = tcpFallback ? "TCP FALLBACK" : udpReady ? "UDP: OK" : "UDP: CONNECTING";
+    }
+
+    private void ApplyGameEvent(Resp response)
+    {
+        if (response == null || response.gameEvent == null)
+            return;
+
+        string eventType = string.IsNullOrEmpty(response.@event) ? response.gameEvent.type : response.@event;
+        if (string.Equals(eventType, "GAME_RESULT", StringComparison.OrdinalIgnoreCase))
+            RaiseGameFinished(response);
+        else if (string.Equals(eventType, "CHECKPOINT", StringComparison.OrdinalIgnoreCase) &&
+                 IsLocalUser(response.gameEvent.username))
+            CheckpointCollected?.Invoke(response.gameEvent.checkpointIndex);
+        else if (string.Equals(eventType, "PLAYER_ELIMINATED", StringComparison.OrdinalIgnoreCase))
+        {
+            HideRemotePlayer(response.gameEvent.userId);
+            if (IsLocalUser(response.gameEvent.username))
+                PlayerEliminated?.Invoke(response.gameEvent.username);
+        }
+        else if (string.Equals(eventType, "PLAYER_DISCONNECTED", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(eventType, "PLAYER_LEFT", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.Equals(eventType, "PLAYER_LEFT", StringComparison.OrdinalIgnoreCase))
+                RemoveRemotePlayer(response.gameEvent.userId);
+            else
+                HideRemotePlayer(response.gameEvent.userId);
+
+            Debug.Log($"[Room] {response.gameEvent.username} ({eventType})");
+            PlayerDisconnected?.Invoke(eventType, response.gameEvent.username);
+        }
+    }
+
+    private static bool IsLocalUser(string username)
+    {
+        return !string.IsNullOrWhiteSpace(LauncherArgs.User) &&
+               !string.IsNullOrWhiteSpace(username) &&
+               string.Equals(username.Trim(), LauncherArgs.User.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void HideRemotePlayer(int userId)
+    {
+        if (userId == 0 || !replicas.TryGetValue(userId, out PlayerReplica replica) || replica.Object == null)
+            return;
+        RemoteCarController controller = replica.Object.GetComponent<RemoteCarController>();
+        if (controller != null)
+            controller.SetEliminated(true);
+    }
+
+    private void RemoveRemotePlayer(int userId)
+    {
+        if (userId == 0)
+            return;
+        if (replicas.TryGetValue(userId, out PlayerReplica replica))
+        {
+            if (replica.Object != null)
+                Destroy(replica.Object);
+            replicas.Remove(userId);
+        }
+    }
+
+    private void RaiseGameFinished(Resp response)
     {
         if (finishEventRaised)
             return;
         finishEventRaised = true;
+        string username = response.gameEvent != null
+            ? response.gameEvent.username
+            : response.winnerUsername;
         GameFinished?.Invoke(username ?? string.Empty);
-        _ = RefreshInventoryAsync();
-    }
-
-    private static async Task RefreshInventoryAsync()
-    {
-        try
-        {
-            Resp response = await ServerClient.CallAsync(new Req { command = "LAYKHO" });
-            if (response == null || !response.success)
-                Debug.LogWarning("[TCP gameplay] Could not refresh the server-authoritative coin balance.");
-        }
-        catch (Exception ex)
-        {
-            Debug.LogWarning("[TCP gameplay] Coin balance refresh failed: " + ex.GetType().Name);
-        }
+        GameResultReceived?.Invoke(response);
     }
 
     private void OnDestroy()
     {
-        lifetime.Cancel();
-        stateChannel.Close();
+        try { lifetime.Cancel(); } catch { }
+        if (stateChannel != null)
+            stateChannel.CloseGameplayStream();
         udpChannel.Dispose();
-        lifetime.Dispose();
-    }
-
-    private static void ApplyInterpolatedPose(PlayerReplica replica, long renderTime)
-    {
-        if (replica.Object == null || replica.Samples.Count == 0)
-            return;
-
-        PoseSample first = replica.Samples[0];
-        PoseSample last = replica.Samples[replica.Samples.Count - 1];
-        if (renderTime <= first.TimestampMs)
-        {
-            replica.Object.transform.SetPositionAndRotation(first.Position, first.Rotation);
-            return;
-        }
-
-        for (int i = 1; i < replica.Samples.Count; i++)
-        {
-            PoseSample next = replica.Samples[i];
-            if (renderTime > next.TimestampMs)
-                continue;
-
-            PoseSample previous = replica.Samples[i - 1];
-            float duration = Math.Max(1f, next.TimestampMs - previous.TimestampMs);
-            float amount = Mathf.Clamp01((renderTime - previous.TimestampMs) / duration);
-            replica.Object.transform.SetPositionAndRotation(
-                Vector3.Lerp(previous.Position, next.Position, amount),
-                Quaternion.Slerp(previous.Rotation, next.Rotation, amount));
-            return;
-        }
-
-        replica.Object.transform.SetPositionAndRotation(last.Position, last.Rotation);
+        SoNguoiTrongPhong = 0;
+        SoNguoiSanSang = 0;
     }
 
     private sealed class PlayerReplica
     {
         public GameObject Object;
         public bool IsLocal;
-        public float LastSeenTime;
-        public long LastSequence;
-        public readonly List<PoseSample> Samples = new List<PoseSample>(8);
-    }
-
-    private readonly struct PoseSample
-    {
-        public PoseSample(long timestampMs, Vector3 position, Quaternion rotation)
-        {
-            TimestampMs = timestampMs;
-            Position = position;
-            Rotation = rotation;
-        }
-
-        public long TimestampMs { get; }
-        public Vector3 Position { get; }
-        public Quaternion Rotation { get; }
     }
 }

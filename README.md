@@ -33,11 +33,12 @@ Unity multiplayer: TCP/TLS 9000 for auth/events/snapshots + UDP 9000 for movemen
 
 The TCP framing is a 4-byte big-endian length followed by UTF-8 JSON. The
 Launcher/server protocol supports account, OTP and application data. A partial
-room/gameplay path implements room membership, 20 Hz HMAC-authenticated UDP
-movement input, simplified server-side kinematics, configured checkpoint/
-finish gate checks, and an authenticated TCP/TLS stream for ordered events
-and nominal 20 Hz snapshots. The UDP key is established over TCP/TLS, while
-state snapshots remain reliable and sequenced on TCP. The server has in-memory
+room/gameplay path implements room membership, 20 Hz UDP movement input with
+session/IP and sequence checks, simplified server-side kinematics, configured
+checkpoint/finish gate checks, and an authenticated TCP/TLS stream for ordered
+events and nominal 20 Hz snapshots. UDP is not encrypted and has no independent
+cryptographic integrity protection; state snapshots remain reliable and
+sequenced on TCP. The server has in-memory
 spectate/reconnect paths (120-second
 disconnect grace) and server-side winner rewards, but these paths have not
 been verified in a live match. The model is not full Unity vehicle/track
@@ -79,11 +80,11 @@ The listener port defaults to `9000`; optional `DANTOPHONG_SECONDARY_PORT` is
 disabled by default and uses the same TLS certificate. TLS is required by
 default. For Internet connections, the chosen design is a self-signed server
 certificate pinned by its SHA-256 leaf-certificate thumbprint in each client's
-`server.json` (`certificateThumbprintSha256`). The certificate SAN must match
+`launcher.json` (`certificateThumbprintSha256`). The certificate SAN must match
 the configured `host`; clients retain hostname and validity checks and accept
 an untrusted root only when the configured pin matches. Rotate the certificate
 and pin together. The endpoint template is
-[`deploy/client/server.json.example`](deploy/client/server.json.example).
+[`deploy/client/launcher.json.example`](deploy/client/launcher.json.example).
 TLS listens on all interfaces by default; `DANTOPHONG_LISTEN_ADDRESS` can bind
 to a specific IP. Plaintext mode is always loopback-only and must be explicitly
 enabled for isolated testing.
@@ -138,7 +139,7 @@ $env:DANTOPHONG_SMTP_PORT = '2525'
 dotnet run --project .\UI\DanToPhong.Server\DanToPhong.Server.csproj
 ```
 
-For this mode only, configure the untracked client `server.json` with
+For this mode only, configure the untracked client `launcher.json` with
 `host: "localhost"`, `port: 19000`, and `useTls: false`; do not reuse that
 configuration outside the local GUI test. The test runner's TLS-pinned mode
 remains preferred.
@@ -170,15 +171,16 @@ Unity rendering and controls.
    plaintext-only GUI alternative instead, follow its explicit environment
    setup and keep the server bound to `127.0.0.1`.
 2. Publish the Launcher as described below and copy
-   `deploy\client\server.json.example` to `LauncherRelease\server.json`.
-   Set `host` to `localhost`, `port` to `19000`, and `udpPort` to `19001`.
-   With the normal TLS runner,
+   `deploy\client\launcher.json.example` to `LauncherRelease\launcher.json`.
+   Set `host` to `localhost`, `port` to `19000`, and `udpPort` to `9000`.
+   Set `gameDirectory` to the folder containing `DanToPhong.exe` (normally
+   `Game`). With the normal TLS runner,
    set `useTls` to `true` and `certificateThumbprintSha256` to the printed pin.
    For the isolated plaintext GUI alternative only, set `useTls` to `false`
    and omit the pin. Do not copy the temporary server certificate into the
    repository.
-3. Place the Unity player at `LauncherRelease\Game\DanToPhong.exe` (or use the
-   documented `BuildGame36` layout), then start the Launcher executable twice.
+3. Place the Unity player at `LauncherRelease\Game\DanToPhong.exe`, then start
+   the Launcher executable twice.
    Sign in with two different disposable test accounts. The Launcher hides
    while its Unity game is running and returns when that game exits.
 4. In the first client, open Rooms and choose Create Room. In the second,
@@ -195,16 +197,18 @@ Unity rendering and controls.
 
 ```powershell
 dotnet publish .\UI\UI\UI.csproj -c Release -r win-x64 --self-contained false -o .\LauncherRelease
-Copy-Item .\deploy\client\server.json.example .\LauncherRelease\server.json
+Copy-Item .\deploy\client\launcher.json.example .\LauncherRelease\launcher.json
 ```
 
-Set the endpoint in the untracked `LauncherRelease\server.json`. A framework-dependent build
+Set the endpoint, pin, and `gameDirectory` in the untracked
+`LauncherRelease\launcher.json`. A framework-dependent build
 requires the matching .NET Desktop Runtime on the client PC.
 
 ### Package a friend-ready Windows build
 
 The package builder self-contains the Launcher, includes the Unity Windows x64
-player, and writes a pinned `server.json`. It requires the already-built
+player, and writes a pinned `launcher.json` with `gameDirectory: "Game"`. It
+requires the already-built
 `BuildGameRelease\DanToPhong.exe` and the real host/SHA-256 pin verified from
 the running endpoint; it refuses placeholders and refuses overwriting an
 existing ZIP unless `-OverwriteExisting` is explicitly supplied:
@@ -218,10 +222,18 @@ verified endpoint config. Never publish the ZIP until the pin has been
 confirmed with `aws-test-helper.ps1 -Action Pin`; a build without the endpoint
 and pin is not a connect-ready package.
 
-At runtime, fields present in the packaged `server.json` take precedence over
+At runtime, fields present in the packaged `launcher.json` take precedence over
 inherited `DANTOPHONG_SERVER_*` and `DANTOPHONG_USE_TLS` environment variables;
 those variables are fallbacks only when the corresponding JSON field is absent.
-Edit `server.json` to change a packaged endpoint.
+Edit `launcher.json` to change a packaged endpoint. The game folder is resolved
+relative to the Launcher directory unless it is an absolute path; no alternate
+folders are searched.
+
+The Launcher applies a 10-second deadline to each whole network command,
+including connect/TLS, token reauthentication, and response read. When Unity
+runs directly in the Editor, endpoint and TLS pin settings can be read from
+`Assets/StreamingAssets/launcher.json`; explicit launch arguments take
+precedence. That Editor fallback is for development only.
 
 ### Build Unity
 
@@ -295,7 +307,7 @@ must remain outside this repository.
 - Never commit database credentials, SMTP App Passwords, tokens, private keys,
   certificates, runtime secret files or real user data.
 - For Internet use, enable TLS and pin the self-signed server certificate's
-  SHA-256 thumbprint in client `server.json`; make sure its SAN matches the
+  SHA-256 thumbprint in client `launcher.json`; make sure its SAN matches the
   configured hostname. Do not disable certificate validation.
 - Test SMTP, database access, TLS fail-closed behavior, reconnects, and two
   clients across independent networks before any real-account use.

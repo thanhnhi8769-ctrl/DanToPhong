@@ -902,6 +902,7 @@ public class ShopManager : MonoBehaviour
         HienThongBao($"PURCHASED {item.itemName.ToUpper()}!", new Color(1f, 0.85f, 0.2f));
     }
 
+    // Script chứa UpdateCoinsUI()
     private void UpdateCoinsUI()
     {
         xuMucTieu = PlayerInventory.GetCoins();
@@ -910,9 +911,10 @@ public class ShopManager : MonoBehaviour
             xuKhoiTao = true;
             xuHienThi = xuMucTieu;
             xuDaHien = xuMucTieu;
-            if (coinsText != null)
-                coinsText.text = $"COINS: {xuMucTieu}";
         }
+
+        if (coinsText != null)
+            coinsText.text = $"COINS: {xuMucTieu}";
     }
 
     private void HienThongBao(string noiDung, Color mau)

@@ -1,51 +1,140 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
+
 // Boot tạo 1 object chứa 2 component này (DontDestroyOnLoad), chỉ khi chạy từ launcher.
 
 public class ServerHeartbeat : MonoBehaviour
 {
-    private const float IntervalSeconds = 20f;
+    private const float IntervalSeconds = 2.5f;
+    private const int MaxMissedPongs = 4;
+    private const float MinDisconnectSeconds = 10f;
+
     private float nextPing;
     private bool pending;
+    private int missedPongs;
+    private bool connectionLost;
+    private float showLostNoticeUntil;
+    private float lastPongAt;
 
-    private async void Update()
+    private void Awake()
     {
-        if (pending || Time.unscaledTime < nextPing || !ServerClient.Ready) return;
+        lastPongAt = Time.unscaledTime;
+    }
+
+    private void Update()
+    {
+        if (connectionLost || !ServerClient.Ready) return;
+        if (missedPongs >= MaxMissedPongs && Time.unscaledTime - lastPongAt >= MinDisconnectSeconds)
+        {
+            HandleConnectionLost();
+            return;
+        }
+        if (Time.unscaledTime < nextPing) return;
         nextPing = Time.unscaledTime + IntervalSeconds;
+        if (pending)
+        {
+            missedPongs++;
+            return;
+        }
+
         pending = true;
+        _ = PingAsync();
+    }
+
+    private async Task PingAsync()
+    {
+        long sentAtMs = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         try
         {
-            Resp response = await ServerClient.CallAsync(new Req { command = "PING" });
+            Resp response = await ServerClient.CallAsync(new Req
+            {
+                command = "PING",
+                clientTimestampMs = sentAtMs
+            });
+            long receivedAtMs = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (response == null || !response.success || response.message != "PONG")
+            {
+                missedPongs++;
                 Debug.LogWarning("[ServerHeartbeat] Server did not acknowledge PING.");
+                return;
+            }
+
+            if (response.serverTimestampMs > 0)
+                ClockSync.AddSample(sentAtMs, receivedAtMs, response.serverTimestampMs);
+            lastPongAt = Time.unscaledTime;
+            missedPongs = 0;
         }
         catch (System.Exception ex)
         {
             Debug.LogWarning("[ServerHeartbeat] " + ex.Message);
+            missedPongs++;
         }
         finally
         {
             pending = false;
         }
     }
+
+    private void HandleConnectionLost()
+    {
+        if (connectionLost)
+            return;
+
+        connectionLost = true;
+        showLostNoticeUntil = Time.unscaledTime + 5f;
+        Debug.LogError("[ServerHeartbeat] Lost connection after missed PONG responses. Returning to menu.");
+        ServerClient.Close();
+        NetClient.GetOrCreate().CloseGameplayStream();
+        LauncherArgs.Room = string.Empty;
+        LauncherArgs.RoomMap = string.Empty;
+        LauncherArgs.SpawnIndex = 0;
+        LauncherArgs.IsRoomHost = false;
+        LauncherArgs.IsSpectating = false;
+        LauncherArgs.Mode = "menu";
+        if (Application.CanStreamedLevelBeLoaded(SceneNames.Menu))
+            SceneManager.LoadScene(SceneNames.Menu);
+    }
+
+    private void OnGUI()
+    {
+        if (Time.unscaledTime >= showLostNoticeUntil)
+            return;
+
+        float width = Mathf.Min(Screen.width - 40f, 600f);
+        Rect notice = new Rect((Screen.width - width) * 0.5f, 20f, width, 54f);
+        GUI.Box(notice, "Connection lost. Returning to menu.");
+    }
 }
 
-// Chủ phòng báo trạng thái phòng lên server (mỗi khi đổi, và 8s/lần để giữ phòng còn sống).
+// Chủ phòng báo trạng thái phòng lên server (mỗi khi đổi, và định kỳ để giữ phòng còn sống).
 public class RoomReporter : MonoBehaviour
 {
-    private const float ReportIntervalSeconds = 1f;
+    private const float ReportIntervalSeconds = 6f;
     private float nextReportAt;
     private bool reportPending;
+    private string lastReportedScene = string.Empty;
+    private bool lastReportedReady;
 
     private async void Update()
     {
-        if (reportPending || Time.unscaledTime < nextReportAt ||
-            !ServerClient.Ready || string.IsNullOrWhiteSpace(LauncherArgs.Room))
+        if (reportPending || !ServerClient.Ready || string.IsNullOrWhiteSpace(LauncherArgs.Room))
+            return;
+
+        string currentScene = SceneManager.GetActiveScene().name;
+        bool currentReady = SelectManager.RoomSelectionConfirmed;
+        bool stateChanged = !string.Equals(lastReportedScene, currentScene, System.StringComparison.Ordinal)
+            || lastReportedReady != currentReady;
+
+        if (!stateChanged && Time.unscaledTime < nextReportAt)
             return;
 
         nextReportAt = Time.unscaledTime + ReportIntervalSeconds;
@@ -55,11 +144,18 @@ public class RoomReporter : MonoBehaviour
             Resp response = await ServerClient.CallAsync(new Req
             {
                 command = "ROOM_SCENE",
-                sceneName = SceneManager.GetActiveScene().name,
-                isReady = SelectManager.RoomSelectionConfirmed
+                sceneName = currentScene,
+                isReady = currentReady
             });
-            if (response == null || !response.success)
+            if (response != null && response.success)
+            {
+                lastReportedScene = currentScene;
+                lastReportedReady = currentReady;
+            }
+            else
+            {
                 Debug.LogWarning("[RoomReporter] Scene readiness was not accepted by the server.");
+            }
         }
         catch (System.Exception ex)
         {
@@ -79,7 +175,7 @@ public class InviteListener : MonoBehaviour
 
     private const float POLL_NGOAI_PHONG = 4f;    // đang ở menu: cần thấy lời mời nhanh
     private const float POLL_TRONG_PHONG = 10f;   // đang chờ trong phòng
-    private const float POLL_DANG_DUA = 30f;      // phòng đã đóng (đang đua): không cần gì
+    private const float POLL_DANG_DUA = 30f;      // đang trong scene đua
 
     private float nextPoll;
     private bool polling;
@@ -108,7 +204,10 @@ public class InviteListener : MonoBehaviour
 
     private static float KhoangPoll()
     {
-        if (string.IsNullOrWhiteSpace(LauncherArgs.Room)) return POLL_NGOAI_PHONG;
+        if (SceneNames.IsRaceMap(SceneManager.GetActiveScene().name))
+            return POLL_DANG_DUA;
+        if (string.IsNullOrWhiteSpace(LauncherArgs.Room))
+            return POLL_NGOAI_PHONG;
         return POLL_TRONG_PHONG;
     }
 
@@ -120,7 +219,12 @@ public class InviteListener : MonoBehaviour
             // 1 request: kho/xu (tự cập nhật ServerClient.Cache) + lời mời mới (chỉ khi chưa ở trong phòng)
             Resp r = await ServerClient.LayTrangThai(!string.IsNullOrWhiteSpace(LauncherArgs.Room));
             if (r != null && r.success && r.invites != null)
-                foreach (InviteDto i in r.invites) queue.Enqueue(i);
+                foreach (InviteDto i in r.invites)
+                    if (i != null) queue.Enqueue(i);
+        }
+        catch (System.Exception ex)
+        {
+            Debug.LogWarning("[InviteListener] " + ex.GetType().Name);
         }
         finally { polling = false; }
     }
@@ -157,7 +261,8 @@ public class InviteListener : MonoBehaviour
         {
             LauncherArgs.Mode = "multiplayer";
             LauncherArgs.Room = code;
-            SceneManager.LoadScene(sceneLobby);
+            if (Application.CanStreamedLevelBeLoaded(sceneLobby))
+                SceneManager.LoadScene(sceneLobby);
         }
     }
 
@@ -305,12 +410,12 @@ public class LobbyInviteUI : MonoBehaviour
         if (key.Length == 0) return;
 
         sending = true;
-        status.text = Txt.Sending;
+        if (status != null) status.text = Txt.Sending;
         Resp r = await ServerClient.CallAsync(new Req { command = "MOIBAN", targetId = key, roomId = LauncherArgs.Room });
         sending = false;
         if (this == null) return;
 
-        status.text = r == null ? Txt.NoServer : r.message;
+        if (status != null) status.text = r == null ? Txt.NoServer : r.message;
         if (r != null && r.success)
         {
             input.text = "";
@@ -343,9 +448,10 @@ public class LobbyInviteUI : MonoBehaviour
     {
         for (int i = 0; i < SO_CHIP; i++)
         {
+            if (chips[i] == null) continue;
             bool co = i < recent.Count;
             chips[i].gameObject.SetActive(co);
-            if (co) chipLabels[i].text = recent[i];
+            if (co && chipLabels[i] != null) chipLabels[i].text = recent[i];
         }
     }
 
@@ -400,16 +506,27 @@ public class InviteInputClipboard : MonoBehaviour, IPointerClickHandler
     public TMP_InputField input;
     private bool canDan;
 
-    private static bool GiuCtrl()
+    private static bool GiuCtrlVaDan()
     {
-        return Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)
-            || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        var kb = Keyboard.current;
+        if (kb == null) return false;
+        bool ctrl = kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed || kb.leftCommandKey.isPressed || kb.rightCommandKey.isPressed;
+        return ctrl && kb.vKey.wasPressedThisFrame;
+#elif ENABLE_INPUT_SYSTEM
+        var kb = Keyboard.current;
+        bool newInput = kb != null && (kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed || kb.leftCommandKey.isPressed || kb.rightCommandKey.isPressed) && kb.vKey.wasPressedThisFrame;
+        bool oldInput = (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand)) && Input.GetKeyDown(KeyCode.V);
+        return newInput || oldInput;
+#else
+        return (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand)) && Input.GetKeyDown(KeyCode.V);
+#endif
     }
 
     private void Update()
     {
         if (input == null || !input.isFocused) return;
-        if (GiuCtrl() && Input.GetKeyDown(KeyCode.V)) canDan = true;
+        if (GiuCtrlVaDan()) canDan = true;
     }
 
     // LateUpdate để đè lên kết quả dán mặc định của TMP_InputField

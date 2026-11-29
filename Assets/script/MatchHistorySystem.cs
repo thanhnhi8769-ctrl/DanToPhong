@@ -1,9 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
+using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem.UI;
+#endif
 
 public class MatchHistorySystem : MonoBehaviour
 {
@@ -13,8 +20,8 @@ public class MatchHistorySystem : MonoBehaviour
         public string thoiGian;
         public string tenMap;
         public string tenXe;
-        public string cheDo;     // "SOLO" hoặc "MULTIPLAYER"
-        public string ketQua;    // "WIN" hoặc "ELIMINATED"
+        public string cheDo;
+        public string ketQua;
         public int xuNhanDuoc;
     }
 
@@ -31,6 +38,7 @@ public class MatchHistorySystem : MonoBehaviour
     private static bool daDangKy = false;
     private static bool daLuuTranHienTai = false;
     private static string soloMatchId = string.Empty;
+    private static string soloMatchScene = string.Empty;
     private GameObject panelLichSu;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -48,10 +56,17 @@ public class MatchHistorySystem : MonoBehaviour
     private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
         daLuuTranHienTai = false;
-        if (LauncherArgs.HasLauncher &&
-            string.IsNullOrWhiteSpace(LauncherArgs.Room) &&
-            IsRaceScene(scene.name))
+        soloMatchId = string.Empty;
+        soloMatchScene = string.Empty;
+
+        bool laTranSolo = string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
+                          string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase);
+
+        if (LauncherArgs.HasLauncher && laTranSolo && IsRaceScene(scene.name))
+        {
+            soloMatchScene = scene.name;
             _ = StartSoloMatchAsync(scene.name);
+        }
 
         if (scene.name.ToLowerInvariant().Contains("menu"))
         {
@@ -63,32 +78,68 @@ public class MatchHistorySystem : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Gọi hàm này ở chỗ kết thúc trận trong gameManager.cs (khi Win hoặc Hết giờ)
-    /// </summary>
-    public static void LuuKetQuaTran(bool thang, int xuThuong)
+    public static void BatDauTranMoi()
     {
-        if (!GhiTranVaoLichSu(thang, xuThuong))
-            return;
+        daLuuTranHienTai = false;
+        soloMatchId = string.Empty;
+        soloMatchScene = SceneManager.GetActiveScene().name;
 
-        if (!thang && !string.IsNullOrWhiteSpace(soloMatchId))
-            _ = FinishSoloMatchAsync(SceneManager.GetActiveScene().name, won: false);
+        bool laTranSolo = string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
+                          string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase);
+
+        if (LauncherArgs.HasLauncher && laTranSolo && IsRaceScene(soloMatchScene))
+        {
+            _ = StartSoloMatchAsync(soloMatchScene);
+        }
     }
 
-    public static async System.Threading.Tasks.Task<int> LuuKetQuaTranAsync(int xuThuong)
+    public static void LuuKetQuaTran(bool thang, int xuThuong)
     {
+        if (!thang)
+        {
+            GhiTranVaoLichSu(false, 0);
+            if (!string.IsNullOrWhiteSpace(soloMatchId))
+            {
+                string sceneName = !string.IsNullOrWhiteSpace(soloMatchScene)
+                    ? soloMatchScene
+                    : SceneManager.GetActiveScene().name;
+                _ = FinishSoloMatchAsync(sceneName, won: false);
+            }
+            return;
+        }
+
+        _ = LuuKetQuaTranAsync(xuThuong);
+    }
+
+    public static async Task<int> LuuKetQuaTranAsync(int xuThuong)
+    {
+        if (daLuuTranHienTai)
+            return 0;
+
+        bool laTranSolo = string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
+                          string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase);
+
         int xuDaXacNhan = xuThuong;
         if (LauncherArgs.HasLauncher)
         {
             xuDaXacNhan = 0;
             if (ServerClient.Ready)
             {
-                if (string.IsNullOrWhiteSpace(LauncherArgs.Room))
+                if (laTranSolo)
                 {
+                    string sceneName = !string.IsNullOrWhiteSpace(soloMatchScene)
+                        ? soloMatchScene
+                        : SceneManager.GetActiveScene().name;
+
+                    if (string.IsNullOrWhiteSpace(soloMatchId) && IsRaceScene(sceneName))
+                    {
+                        soloMatchScene = sceneName;
+                        await StartSoloMatchAsync(sceneName);
+                    }
+
                     if (!string.IsNullOrWhiteSpace(soloMatchId))
                     {
-                        bool confirmed = await FinishSoloMatchAsync(
-                            SceneManager.GetActiveScene().name, won: true);
+                        bool confirmed = await FinishSoloMatchAsync(sceneName, won: true);
                         xuDaXacNhan = confirmed ? xuThuong : 0;
                     }
                     else
@@ -111,13 +162,13 @@ public class MatchHistorySystem : MonoBehaviour
                                 break;
                             }
                         }
-                        catch (System.Exception ex)
+                        catch (Exception ex)
                         {
                             Debug.LogWarning("[MatchHistory] Could not refresh multiplayer reward: " + ex.GetType().Name);
                             break;
                         }
 
-                        await System.Threading.Tasks.Task.Delay(150);
+                        await Task.Delay(150);
                     }
 
                     if (xuDaXacNhan == 0)
@@ -130,11 +181,11 @@ public class MatchHistorySystem : MonoBehaviour
             }
         }
 
-        GhiTranVaoLichSu(true, xuDaXacNhan);
+        GhiTranVaoLichSu(true, xuDaXacNhan, laTranSolo);
         return xuDaXacNhan;
     }
 
-    private static bool GhiTranVaoLichSu(bool thang, int xuThuong)
+    private static bool GhiTranVaoLichSu(bool thang, int xuThuong, bool? forceSolo = null)
     {
         if (daLuuTranHienTai) return false;
         daLuuTranHienTai = true;
@@ -143,13 +194,19 @@ public class MatchHistorySystem : MonoBehaviour
         data.tongTran++;
         if (thang) data.soTranThang++;
 
-        bool laMulti = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
+        bool laSolo = forceSolo ?? (string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
+                                   string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase));
+        bool laMulti = !laSolo;
+
         int xeIdx = VehicleCatalog.GetSelectedIndex();
+        string mapName = !string.IsNullOrWhiteSpace(soloMatchScene) && laSolo
+            ? soloMatchScene
+            : SceneManager.GetActiveScene().name;
 
         MatchRecord rec = new MatchRecord
         {
             thoiGian = DateTime.Now.ToString("dd/MM HH:mm"),
-            tenMap = SceneManager.GetActiveScene().name,
+            tenMap = mapName,
             tenXe = VehicleCatalog.GetName(xeIdx),
             cheDo = laMulti ? "MULTI" : "SOLO",
             ketQua = thang ? "WIN" : "LOSE",
@@ -192,9 +249,9 @@ public class MatchHistorySystem : MonoBehaviour
 
     private static bool IsRaceScene(string sceneName) => SceneNames.IsRaceMap(sceneName);
 
-    private static async System.Threading.Tasks.Task StartSoloMatchAsync(string sceneName)
+    private static async Task StartSoloMatchAsync(string sceneName)
     {
-        soloMatchId = string.Empty;
+        string ticket = string.Empty;
         try
         {
             Resp response = await ServerClient.CallAsync(new Req
@@ -203,17 +260,24 @@ public class MatchHistorySystem : MonoBehaviour
                 mapName = sceneName
             });
             if (response != null && response.success)
-                soloMatchId = response.matchId ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(soloMatchId))
+                ticket = response.matchId ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(ticket))
+            {
                 Debug.LogWarning("[MatchHistory] The server did not issue a solo match ticket.");
+                return;
+            }
+
+            if (!daLuuTranHienTai && string.Equals(soloMatchScene, sceneName, StringComparison.Ordinal))
+                soloMatchId = ticket;
         }
-        catch (System.Exception ex)
+        catch (Exception ex)
         {
             Debug.LogWarning("[MatchHistory] Could not start a server-tracked solo match: " + ex.GetType().Name);
         }
     }
 
-    private static async System.Threading.Tasks.Task<bool> FinishSoloMatchAsync(string sceneName, bool won)
+    private static async Task<bool> FinishSoloMatchAsync(string sceneName, bool won)
     {
         string matchId = soloMatchId;
         if (string.IsNullOrWhiteSpace(matchId))
@@ -234,18 +298,48 @@ public class MatchHistorySystem : MonoBehaviour
                 return false;
             }
 
-            soloMatchId = string.Empty;
+            if (won)
+            {
+                await ServerClient.CallAsync(new Req { command = "LAYKHO" });
+            }
+
+            if (string.Equals(soloMatchId, matchId, StringComparison.Ordinal))
+                soloMatchId = string.Empty;
             return true;
         }
-        catch (System.Exception ex)
+        catch (Exception ex)
         {
             Debug.LogWarning("[MatchHistory] Could not submit the solo match result: " + ex.GetType().Name);
             return false;
         }
     }
 
+    private static void DamBaoEventSystem()
+    {
+        if (FindFirstObjectByType<EventSystem>() != null)
+            return;
+
+#if ENABLE_INPUT_SYSTEM
+        GameObject es = new GameObject(
+            "EventSystem",
+            typeof(EventSystem),
+            typeof(InputSystemUIInputModule)
+        );
+        DontDestroyOnLoad(es);
+#else
+        GameObject es = new GameObject(
+            "EventSystem",
+            typeof(EventSystem),
+            typeof(StandaloneInputModule)
+        );
+        DontDestroyOnLoad(es);
+#endif
+    }
+
     private void TaoNutVaBangMenu()
     {
+        DamBaoEventSystem();
+
         GameObject canvasObj = new GameObject("HistoryCanvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
         canvasObj.transform.SetParent(transform, false);
 
@@ -258,7 +352,6 @@ public class MatchHistorySystem : MonoBehaviour
         scaler.referenceResolution = new Vector2(1920f, 1080f);
         scaler.matchWidthOrHeight = 0.5f;
 
-        // Nút HISTORY ở góc phải dưới Menu (tông xám đồng bộ HelpSystem)
         GameObject btnObj = new GameObject("NutHistory", typeof(RectTransform), typeof(Image), typeof(Button));
         btnObj.transform.SetParent(canvasObj.transform, false);
 
@@ -278,7 +371,6 @@ public class MatchHistorySystem : MonoBehaviour
         btnTxt.text = "HISTORY";
         GiangDay(btnTxt.rectTransform);
 
-        // Panel Lịch Sử
         panelLichSu = new GameObject("BangLichSu", typeof(RectTransform), typeof(Image));
         panelLichSu.transform.SetParent(canvasObj.transform, false);
         GiangDay((RectTransform)panelLichSu.transform);
@@ -306,13 +398,17 @@ public class MatchHistorySystem : MonoBehaviour
 
         TMP_Text noiDung = TaoChu("NoiDung", khung.transform, 24f, new Color(0.92f, 0.93f, 0.95f), TextAlignmentOptions.TopLeft);
         noiDung.fontStyle = FontStyles.Normal;
+        noiDung.textWrappingMode = TextWrappingModes.Normal;
+        noiDung.enableAutoSizing = true;
+        noiDung.fontSizeMin = 17f;
+        noiDung.fontSizeMax = 24f;
+        noiDung.lineSpacing = 8f;
         RectTransform nr = noiDung.rectTransform;
         nr.anchorMin = Vector2.zero;
         nr.anchorMax = Vector2.one;
         nr.offsetMin = new Vector2(50f, 115f);
         nr.offsetMax = new Vector2(-50f, -100f);
 
-        // Nút Close
         GameObject closeObj = new GameObject("NutClose", typeof(RectTransform), typeof(Image), typeof(Button));
         closeObj.transform.SetParent(khung.transform, false);
         RectTransform cr = closeObj.GetComponent<RectTransform>();
@@ -340,7 +436,7 @@ public class MatchHistorySystem : MonoBehaviour
         if (noiDung != null)
         {
             float tyLeThang = data.tongTran > 0 ? (data.soTranThang * 100f / data.tongTran) : 0f;
-            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            StringBuilder sb = new StringBuilder();
             sb.AppendLine($"<b>TOTAL MATCHES:</b> {data.tongTran}   |   <b>WINS:</b> {data.soTranThang}   |   <b>WIN RATE:</b> {tyLeThang:0.#}%\n");
 
             if (data.danhSach.Count == 0)

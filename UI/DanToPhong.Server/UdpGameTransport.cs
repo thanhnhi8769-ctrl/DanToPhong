@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -12,13 +13,11 @@ namespace DanToPhong.Server
 {
     internal sealed class UdpGameTransport : IDisposable
     {
-        private const int SignedPayloadLength = 42;
-        private const int MacLength = 32;
-        private const int DatagramLength = SignedPayloadLength + MacLength;
-        private static readonly byte[] Magic = { (byte)'D', (byte)'T', (byte)'P', (byte)'1' };
+        private const int PacketsPerSecondLimit = 30;
         private readonly UdpClient _client;
         private readonly int _port;
-        private readonly ConcurrentDictionary<string, Binding> _bindings = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<uint, Binding> _bindings = new();
+        private readonly object _sessionGate = new();
         private readonly Func<int, CancellationToken, Task> _awardWinner;
 
         public UdpGameTransport(IPAddress listenAddress, int port, Func<int, CancellationToken, Task> awardWinner)
@@ -28,33 +27,49 @@ namespace DanToPhong.Server
             _client = new UdpClient(new IPEndPoint(listenAddress, port));
         }
 
+        public uint EnsureSession(ClientSession session)
+        {
+            lock (_sessionGate)
+            {
+                if (session.UdpSessionId is uint existing &&
+                    _bindings.TryGetValue(existing, out Binding? existingBinding) &&
+                    ReferenceEquals(existingBinding.Session, session))
+                    return existing;
+
+                RemoveSessionLocked(session);
+                uint id;
+                Span<byte> bytes = stackalloc byte[4];
+                do
+                {
+                    RandomNumberGenerator.Fill(bytes);
+                    id = BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+                } while (id == 0 || _bindings.ContainsKey(id));
+
+                if (!_bindings.TryAdd(id, new Binding(session)))
+                    throw new InvalidOperationException("Could not allocate a unique UDP session ID.");
+                session.UdpSessionId = id;
+                return id;
+            }
+        }
+
         public ResponsePacket Bind(ClientSession session)
         {
             if (!session.AuthenticatedUserId.HasValue)
                 return new ResponsePacket { Success = false, Code = ErrorCodes.Unauthorized, Message = "Session is not authenticated." };
 
             ResponsePacket state = TcpGameRoomRegistry.State(session.AuthenticatedUserId.Value);
-            if (!state.Success || !state.IsRacing || state.IsSpectator ||
-                !TcpGameRoomRegistry.TryGetNextUdpSequence(session.AuthenticatedUserId.Value, out uint nextSequence))
-                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Only an active racer can bind a UDP movement channel." };
+            if (!state.Success || state.IsSpectator)
+                return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "Join a racing room before binding a UDP channel." };
 
-            RemoveSession(session);
-            string id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-            byte[] key = RandomNumberGenerator.GetBytes(32);
-            var binding = new Binding(session, key);
-            session.UdpSessionId = id;
-            session.UdpKey = key;
-            _bindings[id] = binding;
+            uint id = EnsureSession(session);
             return new ResponsePacket
             {
                 Success = true,
                 Code = ErrorCodes.Ok,
                 Command = Commands.GameUdpBind,
-                Message = "Authenticated UDP movement channel bound.",
+                Message = "UDP session allocated with room membership.",
                 UdpPort = _port,
-                UdpSessionId = id,
-                UdpKey = Convert.ToBase64String(key),
-                UdpNextSequence = nextSequence
+                UdpSessionId = id
             };
         }
 
@@ -63,86 +78,168 @@ namespace DanToPhong.Server
             while (!token.IsCancellationRequested)
             {
                 UdpReceiveResult received = await _client.ReceiveAsync(token).ConfigureAwait(false);
-                await ProcessDatagramAsync(received.Buffer, token).ConfigureAwait(false);
+                await ProcessDatagramAsync(received.Buffer, received.RemoteEndPoint, token).ConfigureAwait(false);
             }
         }
 
-        private async Task ProcessDatagramAsync(byte[] datagram, CancellationToken token)
+        private async Task ProcessDatagramAsync(byte[] datagram, IPEndPoint remote, CancellationToken token)
         {
-            if (datagram.Length != DatagramLength ||
-                datagram[0] != Magic[0] || datagram[1] != Magic[1] ||
-                datagram[2] != Magic[2] || datagram[3] != Magic[3])
-                return;
-
-            string id = Convert.ToHexString(datagram.AsSpan(4, 16));
-            if (!_bindings.TryGetValue(id, out Binding? binding) ||
+            if (!UdpStatePacket.TryParse(datagram, out UdpStatePacket packet) ||
+                !_bindings.TryGetValue(packet.SessionId, out Binding? binding) ||
                 !binding.Session.AuthenticatedUserId.HasValue ||
-                binding.Session.UdpSessionId != id)
+                binding.Session.UdpSessionId != packet.SessionId ||
+                !SameAddress(binding.Session.RemoteAddress, remote.Address) ||
+                !binding.AllowPacket(DateTime.UtcNow))
                 return;
 
-            byte[] expectedMac = HMACSHA256.HashData(binding.Key, datagram.AsSpan(0, SignedPayloadLength));
-            if (!CryptographicOperations.FixedTimeEquals(
-                expectedMac,
-                datagram.AsSpan(SignedPayloadLength, MacLength)))
+            if (packet.Type == UdpPacketType.Hello)
+            {
+                binding.Endpoint = remote;
+                binding.HasSequence = false;   // client bắt tay lại = ván mới, reset sequence
+                byte[] ack = UdpStatePacket.CreateHelloAck(packet.SessionId, packet.Sequence);
+                await SendAsync(ack, remote, token).ConfigureAwait(false);
+                return;
+            }
+
+            if (packet.Type != UdpPacketType.State || binding.Endpoint == null ||
+                binding.HasSequence && !UdpStatePacket.IsSequenceNewer(packet.Sequence, binding.LastSequence))
                 return;
 
-            uint sequence = BinaryPrimitives.ReadUInt32BigEndian(datagram.AsSpan(20, 4));
-            float throttle = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32BigEndian(datagram.AsSpan(32, 4)));
-            float steer = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32BigEndian(datagram.AsSpan(36, 4)));
-            byte brakeByte = datagram[40];
-            int vehicleIndex = datagram[41];
-            if (sequence == 0 || brakeByte > 1 || vehicleIndex > 100)
-                return;
-
-            DateTime now = DateTime.UtcNow;
-            if (binding.LastAcceptedAt != default &&
-                now - binding.LastAcceptedAt < TimeSpan.FromMilliseconds(5))
-                return;
-
-            if (!TcpGameRoomRegistry.SubmitUdpInput(
+            binding.Endpoint = remote;
+            ResponsePacket state = TcpGameRoomRegistry.SubmitClientState(
                 binding.Session.AuthenticatedUserId.Value,
-                sequence,
-                throttle,
-                steer,
-                brakeByte == 1,
-                vehicleIndex))
+                packet.Sequence,
+                packet.X,
+                packet.Y,
+                packet.Z,
+                packet.Yaw,
+                packet.Speed,
+                packet.Eliminated);
+            if (!state.Success)
+            {
+                if (binding.LastFailure != state.Message)
+                {
+                    binding.LastFailure = state.Message;
+                    Console.WriteLine($"[UDP] state rejected for user {binding.Session.AuthenticatedUserId}: {state.Message}");
+                }
+                return;
+            }
+            binding.LastFailure = null;
+
+            binding.LastSequence = packet.Sequence;
+            binding.HasSequence = true;
+            if (state.GameFinished && state.WinnerUserId == binding.Session.AuthenticatedUserId)
+                await _awardWinner(binding.Session.AuthenticatedUserId.Value, token).ConfigureAwait(false);
+
+            await ForwardPeerStateAsync(binding, packet, state, token).ConfigureAwait(false);
+        }
+
+        private async Task ForwardPeerStateAsync(
+            Binding sender,
+            UdpStatePacket state,
+            ResponsePacket roomState,
+            CancellationToken token)
+        {
+            if (roomState.RoomPlayers == null || !sender.Session.AuthenticatedUserId.HasValue)
                 return;
 
-            binding.LastAcceptedAt = now;
-            await _awardWinner(binding.Session.AuthenticatedUserId.Value, token).ConfigureAwait(false);
+            uint serverTimeMs = unchecked((uint)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            foreach (RoomPlayerDto player in roomState.RoomPlayers)
+            {
+                if (player.UserId == sender.Session.AuthenticatedUserId.Value)
+                    continue;
+
+                Binding? recipient = _bindings.Values.FirstOrDefault(candidate =>
+                    candidate.Session.AuthenticatedUserId == player.UserId &&
+                    candidate.Session.UdpSessionId.HasValue &&
+                    candidate.Endpoint != null &&
+                    !ReferenceEquals(candidate.Session, sender.Session));
+                if (recipient?.Endpoint == null || recipient.Session.UdpSessionId is not uint recipientSessionId)
+                    continue;
+
+                byte[] peerPacket = UdpStatePacket.CreatePeerState(
+                    recipientSessionId,
+                    state.Sequence,
+                    (byte)roomState.Slot,
+                    state.X,
+                    state.Y,
+                    state.Z,
+                    state.Yaw,
+                    state.Speed,
+                    state.Eliminated,
+                    serverTimeMs);
+                await SendAsync(peerPacket, recipient.Endpoint, token).ConfigureAwait(false);
+            }
+        }
+
+        private async Task SendAsync(byte[] packet, IPEndPoint endpoint, CancellationToken token)
+        {
+            try
+            {
+                await _client.SendAsync(packet, packet.Length, endpoint).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+            }
+            catch (SocketException ex)
+            {
+                Console.WriteLine("[UDP] Datagram send failed: " + ex.SocketErrorCode);
+            }
         }
 
         public void RemoveSession(ClientSession session)
         {
-            string? id = session.UdpSessionId;
+            lock (_sessionGate)
+                RemoveSessionLocked(session);
+        }
+
+        private void RemoveSessionLocked(ClientSession session)
+        {
+            if (session.UdpSessionId is uint id)
+                _bindings.TryRemove(id, out _);
             session.UdpSessionId = null;
-            byte[]? sessionKey = session.UdpKey;
-            session.UdpKey = null;
-            if (id != null && _bindings.TryRemove(id, out Binding? binding))
-                CryptographicOperations.ZeroMemory(binding.Key);
-            else if (sessionKey != null)
-                CryptographicOperations.ZeroMemory(sessionKey);
         }
 
         public void Dispose()
         {
             _client.Dispose();
-            foreach (Binding binding in _bindings.Values)
-                CryptographicOperations.ZeroMemory(binding.Key);
-            _bindings.Clear();
+            lock (_sessionGate)
+            {
+                foreach (Binding binding in _bindings.Values)
+                    binding.Session.UdpSessionId = null;
+                _bindings.Clear();
+            }
+        }
+
+        private static bool SameAddress(IPAddress first, IPAddress second)
+        {
+            if (first.IsIPv4MappedToIPv6)
+                first = first.MapToIPv4();
+            if (second.IsIPv4MappedToIPv6)
+                second = second.MapToIPv4();
+            return first.Equals(second);
         }
 
         private sealed class Binding
         {
-            public Binding(ClientSession session, byte[] key)
-            {
-                Session = session;
-                Key = key;
-            }
+            private DateTime _rateWindowStart;
+            private int _packetCount;
 
+            public Binding(ClientSession session) => Session = session;
             public ClientSession Session { get; }
-            public byte[] Key { get; }
-            public DateTime LastAcceptedAt { get; set; }
+            public IPEndPoint? Endpoint { get; set; }
+            public ushort LastSequence { get; set; }
+            public bool HasSequence { get; set; }
+            public string? LastFailure { get; set; }
+
+            public bool AllowPacket(DateTime now)
+            {
+                if (_rateWindowStart == default || now - _rateWindowStart >= TimeSpan.FromSeconds(1))
+                {
+                    _rateWindowStart = now;
+                    _packetCount = 0;
+                }
+
+                return ++_packetCount <= PacketsPerSecondLimit;
+            }
         }
     }
 }

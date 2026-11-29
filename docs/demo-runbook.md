@@ -10,6 +10,29 @@ confirm current Free Tier eligibility, pricing, profile, region, account, and
 resource state. Do not start/stop resources or change ingress without explicit
 owner approval.
 
+### Last read-only network snapshot (2026-11-28)
+
+The latest recorded inspection found the EC2 instance `i-05bff5cbf44d8f35d`
+running at public address `100.61.187.246`, and RDS `dantophong-db` available
+with public accessibility enabled. TCP 9000 accepted a connection and a TLS
+1.3 handshake returned the recorded leaf-certificate pin
+`FF5D881183232701D33A673CF4DE0688CB59B4308BD6468BF10C255BAB80E79F`.
+These observations are point-in-time only and do not verify application login,
+database health from EC2, room service, or gameplay. The EC2 security group
+allowed TCP 9000 from one narrow tester `/32`; no UDP 9000 ingress was present.
+The RDS security group allowed TCP 1433 from a tester `/32`, which is not the
+desired private EC2-to-RDS path. SSH host identity could not be verified and
+SSM did not report a managed instance, so the remote service process/listener
+state was not independently confirmed. Do not change AWS or use the endpoint
+for test logins as part of this source-only work.
+
+Before any approved test, re-check current states, billing, certificate,
+address, and rules. Restrict TCP and UDP game ingress to the exact approved
+tester `/32` entries; UDP 9000 must be added explicitly for real movement tests.
+Keep RDS 1433 private to the server's Security Group/private network path and
+remove any client-address RDS ingress only under a separately approved AWS
+change. Stop EC2 before RDS so the application stops before its database.
+
 ## Before the demo
 
 - Confirm the owner approved the date, duration, budget, region, account, and
@@ -124,7 +147,7 @@ database configuration. UDP reachability still requires a real game-client
 test. Waits are bounded to 30 minutes by default. Use `-Region`/`-Profile` only
 when those are the approved current values.
 
-1. Ensure both clients use the same stable DNS name in `server.json`. If using
+1. Ensure both clients use the same stable DNS name in `launcher.json`. If using
    an IP, it must be the current EC2 address and present as an IP SAN. If the
    address changed, regenerate the certificate explicitly and repin.
 2. Copy the thumbprint printed by `setup-ec2.sh` on EC2, then verify the live
@@ -137,7 +160,7 @@ when those are the approved current values.
    The helper refuses hostname mismatch, expired/non-self-signed certificates,
    unexpected chain errors, or a thumbprint mismatch. It does not disable
    validation in the application. Put the resulting values only in each
-   untracked client `server.json`.
+   untracked client `launcher.json`.
 3. From both independent networks, record the local time and run TC02. Capture
    TLS connection, login/OTP, room create/join, and snapshot behavior; save
    sanitized evidence and label outcomes only from observed results.

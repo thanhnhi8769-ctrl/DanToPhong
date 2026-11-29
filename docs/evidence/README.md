@@ -3,14 +3,13 @@
 Cập nhật: 2026-11-28. Chỉ lưu kết quả đã loại endpoint/IP và thông tin xác thực.
 Bản báo cáo tổng hợp chính thức: [BAO_CAO_DO_AN_NHAP_MON_MANG.md](../../BAO_CAO_DO_AN_NHAP_MON_MANG.md).
 
-### Get Code connectivity diagnosis and live verification — 2026-11-28
+### Get Code connectivity diagnosis and read-only recheck — 2026-11-28
 
 The Launcher had stale user-scope environment overrides that took precedence
-over the endpoint and TLS settings in the packaged `server.json`. The client
+over the endpoint and TLS settings in the then-packaged `server.json`. The client
 now treats explicit JSON values as authoritative and environment variables as
-fallbacks. Transport errors are surfaced as connection errors, not SMTP mail
-errors. No machine environment variables or AWS security-group rules were
-changed.
+fallbacks through the current `launcher.json` format. Transport errors are
+surfaced as connection errors, not SMTP mail errors.
 
 - Release build and protocol smoke: [build log](local-mail-connect-fix-build-20261128-0225.log),
   [smoke log](local-mail-fix-protocol-smoke-20261128-final.log).
@@ -27,10 +26,16 @@ changed.
   No duplicate was sent after deployment. OTP entry/verification through the
   Launcher and two-network multiplayer remain unverified. See the
   [sanitized AWS diagnosis](aws-mail-connectivity-diagnosis-20261128.log).
-- The latest read-only check on 2026-11-28 reports both EC2 and the existing
-  RDS stopped. No AWS resources were started or modified during the local
-  validation described below. Security-group inspection detected no public
-  `0.0.0.0/0` or `::/0` ingress for TCP 9000, UDP 9001, or TCP 1433.
+- Older read-only snapshots and logs below describe their recorded times only.
+  The latest recorded 2026-11-28 check found EC2 `running` and RDS
+  `available`/`PubliclyAccessible=True`; TCP 9000 was reachable and TLS 1.3
+  handshake/pin validation succeeded. This does not establish app login,
+  database connectivity from EC2, room service, or gameplay.
+- The latest Security Group inspection found EC2 TCP 9000 from one tester
+  `/32`, no UDP 9000 ingress, and RDS TCP 1433 from a tester `/32`. SSH host
+  identity was unverified and SSM did not report a managed instance, so the
+  remote listener/service process could not be independently checked. No AWS,
+  Security Group, production DB, or secret changes were made in GĐ7.
 - After the product fixes, the Unity Windows x64 player and self-contained
   Launcher package were rebuilt locally from the current source. The 496-entry
   archive was checked for both executables and its TLS-enabled TCP 9000/UDP
@@ -39,18 +44,15 @@ changed.
   generated Designer nullable-context warnings and no errors.
   [Unity player build](local-unity-player-build-20261128.log);
   [package build](local-friends-package-20261128.log).
-- The source and deployment templates were subsequently changed to use UDP
-  9000 (alongside TCP/TLS 9000). The earlier AWS listener/package evidence above
-  reflects the previously deployed UDP 9001 configuration; no AWS service,
-  security group, or package deployment was changed as part of this local port
-  update. UDP 9000 runtime reachability remains unverified.
+- Earlier logs/package describe UDP 9001 and a prior UDP HMAC packet protocol.
+  Current source uses 28-byte UDP STATE packets with session/IP/sequence checks
+  but no encryption or cryptographic MAC; those old logs do not validate the
+  current wire format. UDP 9000 runtime reachability remains unverified.
 
 Snapshot AWS read-only lúc 20:05 (+07), 27/11/2026 là lịch sử trước lần khởi
 động được duyệt ngày 28/11; snapshot đó ghi EC2/RDS đang dừng:
 [log đã lược ID/IP](aws-status-readonly-20261127-2005.log). Trạng thái sau lần
-khởi động và triển khai được mô tả trong phần Get Code ở đầu tài liệu. Trạng
-thái hiện tại được xác nhận read-only ngày 28/11: cả EC2 và RDS đều dừng.
-Không thay đổi Security Group trong lần kiểm tra này.
+khởi động và triển khai được mô tả trong phần Get Code ở đầu tài liệu.
 
 Checklist ảnh cần chụp cho các ca PARTIAL/BLOCKED:
 [screenshot-checklist.md](screenshot-checklist.md). Đây là kế hoạch thao tác,
@@ -60,7 +62,7 @@ không phải bằng chứng đã chụp; chỉ ghi ảnh thật sau khi ngườ
 |---|---|---|---|
 | TC01 | Kết nối TCP từ một máy kiểm thử tới cổng 9000 public | PASS — chỉ xác nhận reachability từ máy hiện tại, không đại diện cho hai máy | [TC01-tcp-reachability.log](TC01-tcp-reachability.log) |
 | TC02 | Hai máy khác mạng đăng nhập, vào phòng và đồng bộ trạng thái | BLOCKED — chưa chạy hai client Unity đã đăng nhập trên hai máy/mạng khác nhau | [TC02-two-client-gui.log](TC02-two-client-gui.log) |
-| TC03 | Hybrid room/gameplay: 4 racer UDP input và TCP snapshot | PARTIAL — DB-backed harness xác nhận bốn racer tạo/join room, gửi HMAC/sequence UDP input; tất cả bốn vị trí xuất hiện trong TCP snapshots, thêm spectator nhận live state. Unity GUI/Internet chưa xác minh | [Latest integration](local-protocol-integration-20261128-135041.log) |
+| TC03 | Hybrid room/gameplay: 4 racer UDP input và TCP snapshot | PARTIAL — cited DB-backed run predates current unencrypted 28-byte UDP wire format and is not evidence for the current transport; source smoke/runtime verification must be rerun. Unity GUI/Internet not verified | [Historical integration](local-protocol-integration-20261128-135041.log) |
 | TC04 | OTP SMTP: gửi, nhận, mã đúng/sai/hết hạn | PARTIAL — một Get Code live qua TLS đã được người dùng xác nhận nhận email; DB-backed harness kiểm sai/hết hạn/single-use/khóa sau 5 lần, login limiter, email persistence và từ chối email khôi phục không khớp; chưa nhập mã qua Launcher | [AWS diagnosis](aws-mail-connectivity-diagnosis-20261128.log); [latest integration](local-protocol-integration-20261128-135041.log) |
 | TC05 | TLS+TLS, TLS+plaintext, certificate sai, plaintext tường minh | PASS — pinned TLS, pin mismatch reject, plaintext reject/explicit trên loopback; không phải Internet test | [Latest pinned run 21:20](TC05-pinned-local-20261127-212014.log); [previous pinned run](TC05-pinned-local-20261127-211418.log); [historical local run](TC05-local-tls-fail-closed.log); [older remote failure — not current build evidence](TC05-tls-plaintext.log) |
 | TC06 | DPI: so sánh plaintext/TLS bằng Wireshark | PASS — trace local cho thấy PING plaintext đọc được, còn TLS 1.3 application records được mã hóa | [TC06-TC11-TC12-loopback-capture.log](TC06-TC11-TC12-loopback-capture.log) |
@@ -187,7 +189,7 @@ Các mục PARTIAL/BLOCKED chưa được thực hiện đầy đủ; không xem
   was not imported into a system certificate store.
 - The local Launcher process remained responsive, but no UI window was exposed
   to Computer Use. No second launch or interactive gameplay/OTP attempt was
-  made; `LauncherRelease/server.json` is ignored by Git.
+  made; the then-existing `LauncherRelease/server.json` was ignored by Git.
 
 ### Draw.io
 

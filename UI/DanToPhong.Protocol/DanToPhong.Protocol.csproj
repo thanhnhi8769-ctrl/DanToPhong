@@ -8,5 +8,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\Assets\script\CertificatePinValidator.cs" Link="CertificatePinValidator.cs" />
+    <Compile Include="..\..\Assets\script\ClockSync.cs" Link="ClockSync.cs" />
+    <Compile Include="..\..\Assets\script\UdpStatePacket.cs" Link="UdpStatePacket.cs" />
   </ItemGroup>
 </Project>
