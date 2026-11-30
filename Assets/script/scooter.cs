@@ -599,7 +599,6 @@ public class scooter : MonoBehaviour
     {
         if (!LaXeCuaMinh) return;
 
-        BoQuaXeKhac(collision);
 
         if (LaNuoc(collision.collider) && XeDaXuongNuoc())
         {
@@ -615,7 +614,6 @@ public class scooter : MonoBehaviour
     {
         if (!LaXeCuaMinh) return;
 
-        BoQuaXeKhac(collision);
 
         GhiNhanTuong(collision);
         GhiLogNeuBiChan(collision);

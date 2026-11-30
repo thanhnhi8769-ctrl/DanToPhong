@@ -84,12 +84,27 @@ namespace DanToPhong.Server
 
         private async Task ProcessDatagramAsync(byte[] datagram, IPEndPoint remote, CancellationToken token)
         {
-            if (!UdpStatePacket.TryParse(datagram, out UdpStatePacket packet) ||
-                !_bindings.TryGetValue(packet.SessionId, out Binding? binding) ||
-                !binding.Session.AuthenticatedUserId.HasValue ||
-                binding.Session.UdpSessionId != packet.SessionId ||
-                !SameAddress(binding.Session.RemoteAddress, remote.Address) ||
-                !binding.AllowPacket(DateTime.UtcNow))
+            if (!UdpStatePacket.TryParse(datagram, out UdpStatePacket packet))
+            {
+                Console.WriteLine($"[UDP] unparsable datagram ({datagram.Length}B) from {remote}");
+                return;
+            }
+            if (!_bindings.TryGetValue(packet.SessionId, out Binding? binding))
+            {
+                Console.WriteLine($"[UDP] unknown session {packet.SessionId} from {remote}");
+                return;
+            }
+            if (!binding.Session.AuthenticatedUserId.HasValue || binding.Session.UdpSessionId != packet.SessionId)
+            {
+                Console.WriteLine($"[UDP] session {packet.SessionId} not authenticated");
+                return;
+            }
+            if (!SameAddress(binding.Session.RemoteAddress, remote.Address))
+            {
+                Console.WriteLine($"[UDP] address mismatch: tcp={binding.Session.RemoteAddress} udp={remote.Address}");
+                return;
+            }
+            if (!binding.AllowPacket(DateTime.UtcNow))
                 return;
 
             if (packet.Type == UdpPacketType.Hello)

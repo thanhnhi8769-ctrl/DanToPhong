@@ -98,6 +98,7 @@ public static class LauncherArgs
                 case "--tls":
                     UseTls = ParseBool(args[++i], UseTls);
                     break;
+                case "--cert-sha":
                 case "--cert-sha256":
                     if (!string.IsNullOrWhiteSpace(args[i + 1]))
                         CertificateThumbprintSha256 = args[++i].Trim();

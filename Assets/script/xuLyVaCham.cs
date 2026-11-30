@@ -20,7 +20,9 @@ public class XuLyVaChamChoXe : MonoBehaviour
         if (rb != null)
         {
             rb.interpolation = RigidbodyInterpolation.Interpolate;
-            rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            rb.collisionDetectionMode = rb.isKinematic
+                ? CollisionDetectionMode.ContinuousSpeculative
+                : CollisionDetectionMode.ContinuousDynamic;
         }
     }
 

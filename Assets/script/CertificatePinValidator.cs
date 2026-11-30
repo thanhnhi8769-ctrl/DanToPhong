@@ -66,11 +66,20 @@ namespace DanToPhong.Protocol
 
             if (policyErrors == SslPolicyErrors.None)
                 return true;
-            if (policyErrors != SslPolicyErrors.RemoteCertificateChainErrors || chain == null)
+
+            const SslPolicyErrors allowedSelfSignedErrors =
+                SslPolicyErrors.RemoteCertificateChainErrors |
+                SslPolicyErrors.RemoteCertificateNameMismatch;
+
+            if ((policyErrors & ~allowedSelfSignedErrors) != SslPolicyErrors.None)
                 return false;
 
-            X509ChainStatus[] statuses = chain.ChainStatus;
-            return statuses.Length > 0 && statuses.All(status => status.Status == X509ChainStatusFlags.UntrustedRoot);
+            if (chain == null || chain.ChainStatus.Length == 0)
+                return true;
+
+            return chain.ChainStatus.All(status =>
+                status.Status == X509ChainStatusFlags.UntrustedRoot ||
+                status.Status == X509ChainStatusFlags.NoError);
         }
     }
 }

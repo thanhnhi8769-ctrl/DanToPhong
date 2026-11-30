@@ -288,119 +288,229 @@ public class InviteListener : MonoBehaviour
     }
 }
 
-// Ô nhập ID + 5 người mời gần nhất, nằm phía trên nút START GAME khi đang ở trong phòng (scene Lobby).
+// Không còn ô nhập riêng: ô trắng của LobbyManager được dùng chung.
+//  - Chưa vào phòng : ô trắng nhập mã phòng (CREATE / JOIN).
+//  - Đã vào phòng   : ô trắng thu hẹp lại, nút INVITE (màu đen) nằm bên phải, tiêu đề + chip ở phía trên.
 public class LobbyInviteUI : MonoBehaviour
 {
-    // Đáy khối INVITE cách tâm màn hình bao nhiêu (mép trên START GAME ≈ +98). Giảm = sát nút hơn.
-    private static readonly Vector2 VI_TRI = new Vector2(0f, 128f);
-    private const float RONG = 640f;      // bằng nút SELECT VEHICLE & MAP
-    private const float CAO_O = 72f;
-    private const float RONG_NUT = 188f;
+    private static readonly Color MAU_NUT = new Color(0.08f, 0.08f, 0.08f, 0.95f);
+    private static readonly Vector2 DO_LECH = Vector2.zero;   // dời cả khối tiêu đề/chip/nút nếu cần
     private const float KHOANG = 12f;
     private const float CAO_CHIP = 40f;
     private const int SO_CHIP = 5;
 
     private GameObject root;
-    private TMP_InputField input;
+    private RectTransform rootRt;
+    private LobbyManager lm;
+    private TMP_InputField input;        // chính là ô trắng của LobbyManager
+    private RectTransform inputRt;
+    private TMP_Text placeholderText;
+    private TMP_Text title;
     private TMP_Text status;
+    private Button btnInvite;
     private readonly Button[] chips = new Button[SO_CHIP];
     private readonly TMP_Text[] chipLabels = new TMP_Text[SO_CHIP];
     private readonly List<string> recent = new List<string>();
     private bool sending;
+    private bool inviteMode;
+
+    // trạng thái gốc của ô trắng để trả lại khi rời phòng
+    private float rongTong;              // chiều rộng gốc của ô trắng (= ô nhập + nút INVITE), đơn vị canvas
+    private float goc_Rong;              // chiều rộng gốc (đơn vị local của ô trắng)
+    private Vector3 goc_Goc;             // góc dưới-trái gốc (world)
+    private string goc_Placeholder;
+    private int goc_GioiHan;
+
+    // Rect của hình nền trắng (nếu khác object gốc) để đo cho đúng phần nhìn thấy
+    private RectTransform Vis => input != null && input.targetGraphic != null ? input.targetGraphic.rectTransform : inputRt;
+
+    // lưu cấu hình chữ gốc để trả lại khi rời phòng
+    private struct CauHinhChu { public bool auto; public float min, max; }
+    private CauHinhChu gocChu, gocPh;
+
+    private static CauHinhChu BatTuCoChu(TMP_Text t)
+    {
+        CauHinhChu cu = new CauHinhChu();
+        if (t == null) return cu;
+        cu.auto = t.enableAutoSizing; cu.min = t.fontSizeMin; cu.max = t.fontSizeMax;
+        float size = t.fontSize;
+        t.enableAutoSizing = true;
+        t.fontSizeMax = size;
+        t.fontSizeMin = Mathf.Max(10f, size * 0.35f);
+        return cu;
+    }
+
+    private static void TraCoChu(TMP_Text t, CauHinhChu cu)
+    {
+        if (t == null) return;
+        t.enableAutoSizing = cu.auto; t.fontSizeMin = cu.min; t.fontSizeMax = cu.max;
+    }
 
     private string KeyRecent => $"{LauncherArgs.User}_RecentInvites";
 
-    private void Start()
+    private void Update()
     {
-        Canvas canvas = FindFirstObjectByType<Canvas>();
-        if (canvas == null) return;
+        bool inRoom = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
+        bool inLobby = SceneManager.GetActiveScene().name.IndexOf("lobby", System.StringComparison.OrdinalIgnoreCase) >= 0;
+        bool shouldShow = inRoom && inLobby;
+        if (shouldShow == inviteMode) return;
 
-        float rongO = RONG - RONG_NUT - KHOANG;
-        float yTieuDe = CAO_O + 8f;
-        float yChip = yTieuDe + 34f + 6f;
+        if (shouldShow && root == null && !Build()) return;
 
-        root = new GameObject("InvitePanel", typeof(RectTransform));
-        root.transform.SetParent(canvas.rootCanvas.transform, false);
-        RectTransform rt = root.GetComponent<RectTransform>();
-        rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
-        rt.pivot = new Vector2(0.5f, 0f);
-        rt.anchoredPosition = VI_TRI;
-        rt.sizeDelta = new Vector2(RONG, yChip + CAO_CHIP);
-
-        // Hàng chip: người mời gần nhất (bấm 1 lần là mời lại)
-        float rongChip = (RONG - (SO_CHIP - 1) * 8f) / SO_CHIP;
-        for (int i = 0; i < SO_CHIP; i++)
-        {
-            Button b = MakeButton(root.transform, "Recent" + i, "", 22, new Color(0.25f, 0.25f, 0.28f, 0.95f), out chipLabels[i]);
-            Place(b.GetComponent<RectTransform>(), i * (rongChip + 8f), yChip, rongChip, CAO_CHIP);
-            int idx = i;
-            b.onClick.AddListener(() => { if (idx < recent.Count) SendInvite(recent[idx]); });
-            chips[i] = b;
-        }
-
-        // Hàng tiêu đề: tiêu đề bên trái, kết quả mời bên phải
-        TMP_Text title = MakeText(root.transform, "Title", Txt.InviteTitle, 24, FontStyles.Bold, Color.white, TextAlignmentOptions.MidlineLeft);
-        Place(title.rectTransform, 0f, yTieuDe, 320f, 34f);
-
-        status = MakeText(root.transform, "Status", "", 20, FontStyles.Normal, new Color(1f, 0.85f, 0.25f), TextAlignmentOptions.MidlineRight);
-        Place(status.rectTransform, 330f, yTieuDe, RONG - 330f, 34f);
-
-        // Ô nhập (TMP_InputField dựng bằng code)
-        GameObject inp = new GameObject("InviteInput", typeof(RectTransform), typeof(Image));
-        inp.transform.SetParent(root.transform, false);
-        Place(inp.GetComponent<RectTransform>(), 0f, 0f, rongO, CAO_O);
-        Image inpBg = inp.GetComponent<Image>();
-        inpBg.color = new Color(0.06f, 0.06f, 0.06f, 0.9f);
-
-        GameObject vp = new GameObject("TextViewport", typeof(RectTransform), typeof(RectMask2D));
-        vp.transform.SetParent(inp.transform, false);
-        RectTransform vpRt = vp.GetComponent<RectTransform>();
-        vpRt.anchorMin = Vector2.zero; vpRt.anchorMax = Vector2.one;
-        vpRt.offsetMin = new Vector2(16f, 0f); vpRt.offsetMax = new Vector2(-16f, 0f);
-
-        TMP_Text txt = MakeText(vp.transform, "Text", "", 34, FontStyles.Normal, Color.white, TextAlignmentOptions.MidlineLeft);
-        TMP_Text ph = MakeText(vp.transform, "Placeholder", Txt.InvitePlaceholder, 34, FontStyles.Italic, new Color(1f, 1f, 1f, 0.45f), TextAlignmentOptions.MidlineLeft);
-        foreach (TMP_Text t in new[] { txt, ph })
-        {
-            t.overflowMode = TextOverflowModes.Overflow;
-            t.rectTransform.anchorMin = Vector2.zero;
-            t.rectTransform.anchorMax = Vector2.one;
-            t.rectTransform.offsetMin = t.rectTransform.offsetMax = Vector2.zero;
-        }
-
-        input = inp.AddComponent<TMP_InputField>();
-        input.textViewport = vpRt;
-        input.textComponent = txt;
-        input.placeholder = ph;
-        input.targetGraphic = inpBg;
-        input.lineType = TMP_InputField.LineType.SingleLine;
-        input.characterLimit = 20;
-        inp.AddComponent<InviteInputClipboard>().input = input;
-
-        TMP_Text btnLabel;
-        Button btn = MakeButton(root.transform, "InviteButton", Txt.BtnInvite, 32, new Color(0.1f, 0.55f, 0.35f, 0.95f), out btnLabel);
-        Place(btn.GetComponent<RectTransform>(), rongO + KHOANG, 0f, RONG_NUT, CAO_O);
-        btn.onClick.AddListener(() => SendInvite(input.text));
-
-        LoadRecent();
-        RefreshChips();
+        inviteMode = shouldShow;
+        if (root != null) root.SetActive(shouldShow);
+        ApplyMode(shouldShow);
     }
 
-    // Giữ lại cho code cũ gọi (LobbyManager); không còn bắt buộc vì Update tự suy ra từ trạng thái phòng.
+    // Giữ lại cho code cũ gọi (LobbyManager)
     public void HideForStart()
     {
         if (root != null) root.SetActive(false);
     }
 
-    private void Update()
+    // Tạo các thành phần (vị trí/kích thước đặt sau ở DatLayout, theo đúng ô trắng)
+    private bool Build()
     {
-        if (root == null) return;
+        Canvas canvas = FindFirstObjectByType<Canvas>();
+        lm = FindFirstObjectByType<LobbyManager>();
+        input = lm != null ? lm.RoomInput : null;
+        if (canvas == null || input == null) return false;
+        inputRt = input.GetComponent<RectTransform>();
+        placeholderText = input.placeholder as TMP_Text;
 
-        bool inRoom = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
-        bool inLobby = SceneManager.GetActiveScene().name.IndexOf("lobby", System.StringComparison.OrdinalIgnoreCase) >= 0;
-        bool shouldShow = inRoom && inLobby;
-        if (root.activeSelf != shouldShow)
-            root.SetActive(shouldShow);
+        root = new GameObject("InvitePanel", typeof(RectTransform));
+        root.transform.SetParent(canvas.rootCanvas.transform, false);
+        rootRt = root.GetComponent<RectTransform>();
+        rootRt.anchorMin = rootRt.anchorMax = new Vector2(0.5f, 0.5f);
+        rootRt.pivot = Vector2.zero;
+
+        for (int i = 0; i < SO_CHIP; i++)
+        {
+            Button b = MakeButton(root.transform, "Recent" + i, "", 22, new Color(0.25f, 0.25f, 0.28f, 0.95f), out chipLabels[i]);
+            Place(b.GetComponent<RectTransform>(), 0f, 0f, 10f, CAO_CHIP);
+            int idx = i;
+            b.onClick.AddListener(() => { if (idx < recent.Count) SendInvite(recent[idx]); });
+            chips[i] = b;
+        }
+
+        title = MakeText(root.transform, "Title", Txt.InviteTitle, 24, FontStyles.Bold, Color.white, TextAlignmentOptions.MidlineLeft);
+        status = MakeText(root.transform, "Status", "", 20, FontStyles.Normal, new Color(1f, 0.85f, 0.25f), TextAlignmentOptions.MidlineRight);
+
+        // Nút INVITE (đen), copy sprite + font từ nút CREATE ROOM cho đồng bộ
+        TMP_Text btnLabel;
+        btnInvite = MakeButton(root.transform, "InviteButton", Txt.BtnInvite, 32, MAU_NUT, out btnLabel);
+        btnInvite.onClick.AddListener(() => SendInvite(input.text));
+
+        GameObject createObj = lm.CreateButtonObject;
+        if (createObj != null)
+        {
+            Image refBtn = createObj.GetComponent<Image>();
+            Image img = btnInvite.targetGraphic as Image;
+            if (refBtn != null && img != null)
+            {
+                img.sprite = refBtn.sprite;
+                img.type = refBtn.type;
+            }
+            TMP_Text refLabel = createObj.GetComponentInChildren<TMP_Text>(true);
+            if (refLabel != null)
+            {
+                btnLabel.font = refLabel.font;
+                btnLabel.color = refLabel.color;
+            }
+        }
+
+        if (input.GetComponent<InviteInputClipboard>() == null)
+            input.gameObject.AddComponent<InviteInputClipboard>().input = input;
+
+        LoadRecent();
+        RefreshChips();
+        return true;
+    }
+
+    // Đặt mọi thứ theo góc/kích thước THỰC của ô trắng (đo bằng world corners) nên không bị lệch
+    private void DatLayout()
+    {
+        Vector3[] c = new Vector3[4];
+        Vis.GetWorldCorners(c);
+        Vector3 sc = root.transform.lossyScale;
+        if (sc.x <= 0f || sc.y <= 0f) return;
+
+        float w = (c[2].x - c[0].x) / sc.x;
+        float h = (c[2].y - c[0].y) / sc.y;
+        float rongNut = Mathf.Max(60f, rongTong - w - KHOANG);
+        float yTieuDe = h + 8f;
+        float yChip = yTieuDe + 34f + 6f;
+
+        rootRt.sizeDelta = new Vector2(rongTong, yChip + CAO_CHIP);
+        rootRt.position = c[0];
+        rootRt.anchoredPosition += DO_LECH;
+
+        Place(btnInvite.GetComponent<RectTransform>(), w + KHOANG, 0f, rongNut, h);
+        Place(title.rectTransform, 0f, yTieuDe, 320f, 34f);
+        Place(status.rectTransform, 330f, yTieuDe, Mathf.Max(10f, rongTong - 330f), 34f);
+
+        float rongChip = (rongTong - (SO_CHIP - 1) * 8f) / SO_CHIP;
+        for (int i = 0; i < SO_CHIP; i++)
+            Place(chips[i].GetComponent<RectTransform>(), i * (rongChip + 8f), yChip, rongChip, CAO_CHIP);
+    }
+
+    // Kéo góc dưới-trái của ô trắng về đúng điểm world cho trước (không phụ thuộc anchor/pivot)
+    private void DuaVeGoc(Vector3 goc)
+    {
+        Vector3[] c = new Vector3[4];
+        Vis.GetWorldCorners(c);
+        inputRt.position += goc - c[0];
+    }
+
+    // Chuyển ô trắng giữa 2 chế độ: nhập mã phòng <-> nhập ID mời
+    private void ApplyMode(bool invite)
+    {
+        if (input == null || inputRt == null) return;
+
+        if (invite)
+        {
+            Vector3[] c = new Vector3[4];
+            Vis.GetWorldCorners(c);
+            goc_Goc = c[0];
+            goc_Rong = inputRt.rect.width;
+            Vector3 sc = root.transform.lossyScale;
+            rongTong = sc.x > 0f ? (c[2].x - c[0].x) / sc.x : 640f;
+
+            goc_GioiHan = input.characterLimit;
+            goc_Placeholder = placeholderText != null ? placeholderText.text : string.Empty;
+
+            // thu hẹp ô trắng, giữ nguyên góc dưới-trái, chừa chỗ cho nút INVITE
+            float rongNut = rongTong * 0.3f;
+            float rongO = (rongTong - rongNut - KHOANG) * sc.x / inputRt.lossyScale.x;
+            inputRt.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, rongO);
+            DuaVeGoc(goc_Goc);
+
+            input.text = string.Empty;
+            input.characterLimit = 20;
+            if (placeholderText != null) placeholderText.text = Txt.InvitePlaceholder;
+            gocChu = BatTuCoChu(input.textComponent);   // ô thu hẹp: chữ tự nhỏ lại thay vì bị cắt
+            gocPh = BatTuCoChu(placeholderText);
+            input.onSubmit.AddListener(OnSubmitInvite);
+
+            DatLayout();
+        }
+        else
+        {
+            input.onSubmit.RemoveListener(OnSubmitInvite);
+            inputRt.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, goc_Rong);
+            DuaVeGoc(goc_Goc);
+
+            input.text = string.Empty;
+            input.characterLimit = goc_GioiHan;
+            if (placeholderText != null) placeholderText.text = goc_Placeholder;
+            TraCoChu(input.textComponent, gocChu);
+            TraCoChu(placeholderText, gocPh);
+        }
+    }
+
+    private void OnSubmitInvite(string value)
+    {
+        SendInvite(value);
     }
 
     private async void SendInvite(string key)
@@ -500,6 +610,7 @@ public class LobbyInviteUI : MonoBehaviour
     }
 }
 
+
 // Ctrl+V hoặc chuột phải = dán ID từ clipboard vào ô (thay toàn bộ nội dung)
 public class InviteInputClipboard : MonoBehaviour, IPointerClickHandler
 {
@@ -522,7 +633,38 @@ public class InviteInputClipboard : MonoBehaviour, IPointerClickHandler
         return (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand)) && Input.GetKeyDown(KeyCode.V);
 #endif
     }
+    public class InputFieldPasteInstaller : MonoBehaviour
+    {
+        private float nextScan;
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void Init()
+        {
+            GameObject go = new GameObject("InputFieldPasteInstaller");
+            DontDestroyOnLoad(go);
+            go.AddComponent<InputFieldPasteInstaller>();
+        }
+
+        private void Update()
+        {
+            if (Time.unscaledTime < nextScan) return;
+            nextScan = Time.unscaledTime + 2f;
+
+            // chỉ cần ở scene Lobby và Menu, scene đua không có ô nhập
+            string ten = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name.ToLower();
+            if (ten.Contains("race") || ten.Contains("map")) return;
+
+            foreach (TMP_InputField f in FindObjectsByType<TMP_InputField>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (f.GetComponent<InviteInputClipboard>() == null)
+                    f.gameObject.AddComponent<InviteInputClipboard>().input = f;
+            }
+        }
+    }
+    private void Awake()
+    {
+        if (input == null) input = GetComponent<TMP_InputField>();
+    }
     private void Update()
     {
         if (input == null || !input.isFocused) return;
@@ -547,7 +689,8 @@ public class InviteInputClipboard : MonoBehaviour, IPointerClickHandler
         if (input == null || !input.interactable) return;
         string s = (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
         if (s.Length == 0) return;
-        if (s.Length > input.characterLimit) s = s.Substring(0, input.characterLimit);
+        if (input.characterLimit > 0 && s.Length > input.characterLimit)
+            s = s.Substring(0, input.characterLimit);
 
         input.text = s;
         input.ActivateInputField();

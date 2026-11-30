@@ -29,6 +29,11 @@ public class LobbyManager : MonoBehaviour
     [Header("Room Code Input")]
     [Tooltip("Tự đổi mã nhập thành chữ HOA (tắt nếu mã phòng của server phân biệt hoa thường)")]
     public bool maPhongVietHoa = true;
+    [Tooltip("Dời ô nhập mã (0 = giữ nguyên vị trí trong Scene)")]
+    public Vector2 doLechOnhapMa = Vector2.zero;
+    // LobbyInviteUI lấy kích thước/vị trí/màu từ ô nhập + nút CREATE để dựng khu INVITE đè đúng chỗ ô trắng
+    public TMP_InputField RoomInput => roomInput;
+    public GameObject CreateButtonObject => createButton;
 
     [Header("Button Effects")]
     public bool hieuUngNut = true;
@@ -142,18 +147,28 @@ public class LobbyManager : MonoBehaviour
     {
         if (roomInput == null) return;
 
+        RectTransform rt = roomInput.GetComponent<RectTransform>();
+        if (rt != null) rt.anchoredPosition += doLechOnhapMa;
+
+        // Chưa vào phòng: ô này nhập MÃ PHÒNG (HOA + Enter = JOIN).
+        // Đã vào phòng: ô này là ô nhập ID mời bạn (do LobbyInviteUI quản lý) -> không ép HOA, không JOIN.
         roomInput.onValueChanged.RemoveAllListeners();
-        if (maPhongVietHoa)
+        roomInput.onValueChanged.AddListener(giaTri =>
         {
-            roomInput.onValueChanged.AddListener(giaTri =>
-            {
-                string hoa = giaTri.ToUpperInvariant();
-                if (hoa != giaTri) roomInput.text = hoa;
-            });
-        }
+            if (!maPhongVietHoa || !string.IsNullOrWhiteSpace(LauncherArgs.Room)) return;
+            string hoa = giaTri.ToUpperInvariant();
+            if (hoa != giaTri) roomInput.text = hoa;
+        });
+
+        // Chuột phải / Ctrl+V = dán từ clipboard (cả khi nhập mã phòng lẫn nhập ID mời)
+        if (roomInput.GetComponent<InviteInputClipboard>() == null)
+            roomInput.gameObject.AddComponent<InviteInputClipboard>().input = roomInput;
 
         roomInput.onSubmit.RemoveAllListeners();
-        roomInput.onSubmit.AddListener(_ => JoinRoom());
+        roomInput.onSubmit.AddListener(_ =>
+        {
+            if (string.IsNullOrWhiteSpace(LauncherArgs.Room)) JoinRoom();
+        });
     }
 
     private void GanHieuUngChoMoiNut()
@@ -241,8 +256,7 @@ public class LobbyManager : MonoBehaviour
 
     private void SetRoomEntryVisible(bool visible)
     {
-        if (roomInput != null)
-            roomInput.gameObject.SetActive(visible);
+        // Ô nhập luôn hiện: chưa vào phòng = nhập mã, trong phòng = nhập ID mời (LobbyInviteUI đổi chế độ)
         if (createButton != null)
             createButton.SetActive(visible);
         if (joinButton != null)
@@ -653,9 +667,6 @@ public class LobbyManager : MonoBehaviour
         // Chủ phòng cũ thoát -> mình lên làm chủ phòng
         bool vuaLenChuPhong = cungPhong && lastState != null && !lastState.isHost && response.isHost;
 
-        if (roomInput != null && !string.IsNullOrWhiteSpace(LauncherArgs.Room))
-            roomInput.text = LauncherArgs.Room;
-
         bool inRoom = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
         DemDangChonXe(response.roomPlayers, out string dangChon);
         canStart = inRoom && response.isHost && !response.isLoading && !response.isRacing &&
@@ -738,6 +749,7 @@ public class LobbyManager : MonoBehaviour
             statusText.text = sb.ToString();
         Debug.Log("[TCP lobby] " + sb.ToString().Replace('\n', ' '));
     }
+
     private static string DanhSachNguoiChoi(List<RoomPlayerDto> players)
     {
         if (players == null || players.Count == 0) return "-";

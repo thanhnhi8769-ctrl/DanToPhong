@@ -33,6 +33,9 @@ public sealed class TcpGameplaySync : MonoBehaviour
     private TextMeshProUGUI transportStatus;
     private GameManager gameManager;
     private bool eliminationStateSent;
+    private int dbgSent, dbgUdpRx, dbgSnapRx, dbgEvt;
+    private string dbgLastEvt = "-";
+    private string dbgErr = "-";
 
     public static event Action<string> GameFinished;
     public static event Action<Resp> GameResultReceived;
@@ -125,7 +128,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
         SoNguoiTrongPhong = dem;
         SoNguoiSanSang = demSanSang;
         RoomReadyCountChanged?.Invoke(SoNguoiSanSang, SoNguoiTrongPhong);
-        Debug.Log($"[TCP gameplay] Số người trong phòng: {dem} (Sẵn sàng: {demSanSang}/{dem})");
+        
 
         if (udpSessionId != 0 && !udpReady && !udpStarting && !tcpFallback)
         {
@@ -169,7 +172,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
             if (replica.Object == null)
                 continue;
 
-            AddRemoteState(replica, state);
+           
         }
     }
 
@@ -179,10 +182,11 @@ public sealed class TcpGameplaySync : MonoBehaviour
             return;
 
         raceNetworkingStarted = true;
-        EnsureStatusLabel();
         if (udpSessionId == 0)
             tcpFallback = true;
         _ = SendInputLoopAsync(lifetime.Token);
+        try { EnsureStatusLabel(); }
+        catch (Exception ex) { Debug.LogWarning("[TCP gameplay] Status label failed: " + ex.Message); }
     }
 
     public void ConfigureSpectator()
@@ -248,6 +252,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
                                 else
                                     await SendTcpStateAsync(sequence, position, yaw, speed, eliminated);
                                 eliminationStateSent |= eliminated;
+                                dbgSent++;
                             }
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -256,6 +261,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
                         }
                         catch (Exception ex)
                         {
+                            dbgErr = ex.Message.Length > 60 ? ex.Message.Substring(0, 60) : ex.Message;
                             udpChannel.Dispose();
                             udpReady = false;
                             tcpFallback = true;
@@ -420,6 +426,67 @@ public sealed class TcpGameplaySync : MonoBehaviour
             }
         }
     }
+    private Vector3 DatXuongMatDuong(Vector3 goc)
+    {
+        RaycastHit[] hits = Physics.RaycastAll(goc + Vector3.up * 3f, Vector3.down, 40f, ~0,
+            QueryTriggerInteraction.Ignore);
+
+        bool co = false, laRoad = false;
+        float tot = float.MaxValue;
+        Vector3 diem = goc;
+
+        foreach (RaycastHit h in hits)
+        {
+            if (localCar != null && h.collider.transform.IsChildOf(localCar.transform))
+                continue;   // bỏ qua xe của mình
+            bool road = h.collider.name.IndexOf("road", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!co || (road && !laRoad) || (road == laRoad && h.distance < tot))
+            {
+                diem = h.point;
+                tot = h.distance;
+                laRoad = road;
+                co = true;
+            }
+        }
+        return co ? diem + Vector3.up * 0.05f : goc;
+    }
+    // Đảm bảo xe remote có collider thân xe (không phải trigger) và layer không bị bỏ qua va chạm
+    private void DamBaoVaChamXeRemote(GameObject remote)
+    {
+        bool layerBoQua = localCar != null &&
+            Physics.GetIgnoreLayerCollision(localCar.layer, remote.layer);
+        if (layerBoQua)
+            Physics.IgnoreLayerCollision(localCar.layer, remote.layer, false);
+
+        int dem = 0;
+        foreach (Collider c in remote.GetComponentsInChildren<Collider>(true))
+        {
+            if (!c.enabled || c.isTrigger || c is WheelCollider) continue;
+            Vector3 s = c.bounds.size;
+            if (s.x > 0.4f && s.z > 0.8f) dem++;
+        }
+
+        
+        if (dem > 0) return;
+
+        // Prefab không có collider thân xe dùng được: tự thêm 1 hộp bao quanh xe
+        Renderer[] rs = remote.GetComponentsInChildren<Renderer>();
+        if (rs.Length == 0) return;
+
+        Quaternion goc = remote.transform.rotation;
+        remote.transform.rotation = Quaternion.identity;
+        Bounds b = rs[0].bounds;
+        for (int i = 1; i < rs.Length; i++) b.Encapsulate(rs[i].bounds);
+
+        BoxCollider box = remote.AddComponent<BoxCollider>();
+        Vector3 ls = remote.transform.lossyScale;
+        box.center = remote.transform.InverseTransformPoint(b.center);
+        box.size = new Vector3(
+            b.size.x / Mathf.Max(0.0001f, ls.x),
+            b.size.y / Mathf.Max(0.0001f, ls.y),
+            b.size.z / Mathf.Max(0.0001f, ls.z));
+        remote.transform.rotation = goc;
+    }
 
     private GameObject CreateRemoteCar(GamePlayerDto state)
     {
@@ -444,6 +511,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
                 position = localCar.transform.position + localCar.transform.right * (1.8f * Math.Max(1, state.spawnIndex + 1));
         }
 
+        position = DatXuongMatDuong(position);
         GameObject remote = Instantiate(prefab, position, rotation);
         remote.name = "RemoteCar_" + state.userId + "_" + state.username;
 
@@ -459,11 +527,13 @@ public sealed class TcpGameplaySync : MonoBehaviour
         {
             rb.isKinematic = true;
             rb.useGravity = false;
+            rb.interpolation = RigidbodyInterpolation.Interpolate;
+            rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
         }
         foreach (var c in remote.GetComponentsInChildren<Collider>(true))
-            c.enabled = false;
-        foreach (var h in remote.GetComponentsInChildren<XuLyVaChamChoXe>(true))
-            h.enabled = false;
+            c.enabled = !c.isTrigger;   // giữ collider thân xe để va chạm; tắt trigger để không kích checkpoint/nước
+        DamBaoVaChamXeRemote(remote);
+
 
         remote.AddComponent<RemoteCarController>();
         return remote;
@@ -512,7 +582,10 @@ public sealed class TcpGameplaySync : MonoBehaviour
             while (stateChannel.TryDequeueEvent(out Resp gameEvent))
                 ApplyGameEvent(gameEvent);
             while (stateChannel.TryDequeueSnapshot(out Resp snapshot))
+            {
+                dbgSnapRx++;
                 ApplySnapshot(snapshot);
+            }
         }
 
         ProcessUdpPeerStates();
@@ -543,6 +616,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
                 packet.SessionId != udpSessionId)
                 continue;
 
+            dbgUdpRx++;
             if (!userBySlot.TryGetValue(packet.Slot, out int userId))
                 continue;
 
@@ -600,6 +674,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
 
     private void EnsureStatusLabel()
     {
+        return;
         if (transportStatus != null)
             return;
 
@@ -609,7 +684,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
         canvas.sortingOrder = 100;
         canvasObject.AddComponent<CanvasScaler>();
 
-        GameObject labelObject = new GameObject("NetworkStatus");
+        GameObject labelObject = new GameObject("NetworkStatus", typeof(RectTransform));
         labelObject.transform.SetParent(canvas.transform, false);
         RectTransform rect = labelObject.GetComponent<RectTransform>();
         rect.anchorMin = Vector2.one;
@@ -625,11 +700,16 @@ public sealed class TcpGameplaySync : MonoBehaviour
         transportStatus.text = "UDP: CONNECTING";
     }
 
+    private float nextStatusUpdate;
+
     private void UpdateTransportStatus()
     {
-        if (transportStatus == null)
-            return;
-        transportStatus.text = tcpFallback ? "TCP FALLBACK" : udpReady ? "UDP: OK" : "UDP: CONNECTING";
+        if (transportStatus == null) return;
+        if (Time.unscaledTime < nextStatusUpdate) return;
+        nextStatusUpdate = Time.unscaledTime + 0.5f;
+        // ... giữ nguyên phần còn lại của hàm
+        string mode = tcpFallback ? "TCP FALLBACK" : udpReady ? "UDP: OK" : "UDP: CONNECTING";
+        transportStatus.text = $"{mode}\nSent:{dbgSent} UdpRx:{dbgUdpRx} Snap:{dbgSnapRx}\nEvt:{dbgEvt} ({dbgLastEvt}) Rep:{replicas.Count}\nErr:{dbgErr}";
     }
 
     private void ApplyGameEvent(Resp response)
@@ -638,6 +718,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
             return;
 
         string eventType = string.IsNullOrEmpty(response.@event) ? response.gameEvent.type : response.@event;
+        dbgEvt++; dbgLastEvt = eventType;
         if (string.Equals(eventType, "GAME_RESULT", StringComparison.OrdinalIgnoreCase))
             RaiseGameFinished(response);
         else if (string.Equals(eventType, "CHECKPOINT", StringComparison.OrdinalIgnoreCase) &&

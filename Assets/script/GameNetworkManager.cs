@@ -259,8 +259,9 @@ public class GameNetworkManager : MonoBehaviour
                 Vector3 serverPos = new Vector3(player.positionX, player.positionY, player.positionZ);
                 if (serverPos.sqrMagnitude > 0.0001f)
                 {
+                    Vector3 matDat = DatLenMatDuong(serverPos);   // giữ X,Z của server, lấy Y theo mặt đường thật
                     xe.transform.SetPositionAndRotation(
-                        serverPos,
+                        new Vector3(serverPos.x, matDat.y, serverPos.z),
                         Quaternion.Euler(player.rotationX, player.rotationY, player.rotationZ));
                     Rigidbody body = xe.GetComponent<Rigidbody>();
                     if (body != null)

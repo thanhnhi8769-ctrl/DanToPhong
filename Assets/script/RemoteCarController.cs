@@ -14,11 +14,15 @@ public sealed class RemoteCarController : MonoBehaviour
     private float lastReceivedAt;
     private bool hidden;
     private bool eliminated;
+    private Rigidbody body;
+    private Collider[] colliders;
 
     private void Awake()
     {
         renderers = GetComponentsInChildren<Renderer>(true);
         lastReceivedAt = Time.unscaledTime;
+        body = GetComponent<Rigidbody>();
+        colliders = GetComponentsInChildren<Collider>(true);
     }
 
     public void AddState(
@@ -77,7 +81,7 @@ public sealed class RemoteCarController : MonoBehaviour
         PoseSample last = samples[samples.Count - 1];
         if (renderTime <= first.TimestampMs)
         {
-            transform.SetPositionAndRotation(first.Position, first.Rotation);
+            ApplyPose(first.Position, first.Rotation);
             return;
         }
 
@@ -90,17 +94,21 @@ public sealed class RemoteCarController : MonoBehaviour
             PoseSample previous = samples[i - 1];
             float duration = Math.Max(1f, next.TimestampMs - previous.TimestampMs);
             float amount = Mathf.Clamp01((renderTime - previous.TimestampMs) / duration);
-            transform.SetPositionAndRotation(
-                Vector3.Lerp(previous.Position, next.Position, amount),
-                Quaternion.Slerp(previous.Rotation, next.Rotation, amount));
+            ApplyPose(
+    Vector3.Lerp(previous.Position, next.Position, amount),
+    Quaternion.Slerp(previous.Rotation, next.Rotation, amount));
             return;
         }
 
         float extrapolation = Mathf.Clamp(
             (renderTime - last.TimestampMs) / 1000f, 0f, MaximumExtrapolationSeconds);
-        transform.SetPositionAndRotation(
-            last.Position + last.Velocity * extrapolation,
-            last.Rotation);
+        ApplyPose(
+    last.Position + last.Velocity * extrapolation,
+    last.Rotation);
+    }
+    private void ApplyPose(Vector3 position, Quaternion rotation)
+    {
+        transform.SetPositionAndRotation(position, rotation);
     }
 
     public void SetEliminated(bool value)
@@ -123,10 +131,17 @@ public sealed class RemoteCarController : MonoBehaviour
         hidden = !visible;
         if (renderers == null)
             renderers = GetComponentsInChildren<Renderer>(true);
-        foreach (Renderer item in renderers)
+        foreach (Renderer r in renderers)
         {
-            if (item != null)
-                item.enabled = visible;
+            if (r != null) r.enabled = visible;
+        }
+        if (colliders != null)
+        {
+            foreach (Collider c in colliders)
+            {
+                if (c != null && !c.isTrigger)
+                    c.enabled = visible;
+            }
         }
     }
 

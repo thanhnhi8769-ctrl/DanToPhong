@@ -69,6 +69,12 @@ namespace UI.Services
                 return false;
             }
 
+            string cleanThumbprint = (certificateThumbprintSha256 ?? string.Empty)
+                .Trim()
+                .Replace(":", string.Empty)
+                .Replace("-", string.Empty)
+                .ToUpperInvariant();
+
             string workingDir = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory;
             var psi = new ProcessStartInfo
             {
@@ -78,13 +84,18 @@ namespace UI.Services
             };
             psi.ArgumentList.Add("--user"); psi.ArgumentList.Add(safeUser);
             psi.Environment["DANTOPHONG_SESSION_TOKEN"] = token;
-            psi.Environment["DANTOPHONG_SERVER_CERT_SHA256"] = certificateThumbprintSha256;
+            psi.Environment["DANTOPHONG_SERVER_CERT_SHA256"] = cleanThumbprint;
             psi.Environment["DANTOPHONG_UDP_PORT"] = udpPort.ToString();
             psi.ArgumentList.Add("--host"); psi.ArgumentList.Add(host);
             psi.ArgumentList.Add("--port"); psi.ArgumentList.Add(port.ToString());
             psi.ArgumentList.Add("--udp-port"); psi.ArgumentList.Add(udpPort.ToString());
             psi.ArgumentList.Add("--tls");
             psi.ArgumentList.Add(useTls ? "true" : "false");
+            if (!string.IsNullOrEmpty(cleanThumbprint))
+            {
+                psi.ArgumentList.Add("--cert-sha");
+                psi.ArgumentList.Add(cleanThumbprint);
+            }
             psi.ArgumentList.Add("--mode"); psi.ArgumentList.Add(safeMode);
             if (!string.IsNullOrWhiteSpace(roomId))
             {

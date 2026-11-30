@@ -110,7 +110,10 @@ public class MatchHistorySystem : MonoBehaviour
 
         _ = LuuKetQuaTranAsync(xuThuong);
     }
-
+    public static void LuuKetQuaTranMultiDaXacNhan(int xuThuong)
+    {
+        GhiTranVaoLichSu(true, xuThuong, false);
+    }
     public static async Task<int> LuuKetQuaTranAsync(int xuThuong)
     {
         if (daLuuTranHienTai)

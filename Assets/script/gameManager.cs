@@ -7,6 +7,7 @@ using UnityEngine.UI;
 using UnityEngine.EventSystems;
 using TMPro;
 using UnityEngine.SceneManagement;
+using Unity.Cinemachine;
 
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem.UI;
@@ -261,6 +262,7 @@ public class GameManager : MonoBehaviour
 
     private void Awake()
     {
+        Debug.unityLogger.logEnabled = false;
         if (instance != null && instance != this)
         {
             if (instance.gameObject.scene == gameObject.scene)
@@ -1113,8 +1115,7 @@ public class GameManager : MonoBehaviour
             NetClient.GetOrCreate().ResetEventCursors();
             _ = EnsureRoomStreamAsync();
             StartCoroutine(PollTrangThaiPhong());
-            _ = EnsureRoomStreamAsync();
-            StartCoroutine(PollTrangThaiPhong());
+            
             if (tutorialPanelObject != null)
             {
                 HienThiMotPanel(tutorialPanelObject);
@@ -1366,7 +1367,7 @@ public class GameManager : MonoBehaviour
                 {
                     TcpGameplaySync.UpdateReadyCounts(t.Result);
                     CapNhatSoNguoiSanSangUI();
-                    Debug.Log($"[Ready] {TcpGameplaySync.SoNguoiSanSang}/{TcpGameplaySync.SoNguoiTrongPhong}");
+                    
 
                     // Dự phòng: ai cũng sẵn sàng >3s mà chưa nhận event START thì tự đếm ngược
                     bool tatCa = TcpGameplaySync.SoNguoiTrongPhong >= 2 &&
@@ -1376,7 +1377,7 @@ public class GameManager : MonoBehaviour
                         if (tatCaSanSangTu < 0f) tatCaSanSangTu = Time.unscaledTime;
                         else if (Time.unscaledTime - tatCaSanSangTu > 3f && !raceStartScheduled)
                         {
-                            Debug.LogWarning("[Ready] Tất cả đã READY nhưng không có event START -> tự bắt đầu.");
+                            
                             NhanLenhBatDauDua(null);
                         }
                     }
@@ -1427,7 +1428,7 @@ public class GameManager : MonoBehaviour
                 continue;
             }
 
-            Debug.Log("[GameManager] Bỏ qua room event: " + ev);
+            
         }
     }
 
@@ -2373,10 +2374,14 @@ public class GameManager : MonoBehaviour
         if (other == null || !other.gameObject.activeSelf || !daBatDauDua || ketThucGame || winGame || daBiLoai)
             return;
 
-        // Nhiều người: server xác nhận checkpoint rồi báo về qua OnServerCheckpointCollected
+        // Nhiều người: báo server ở nền (không chờ)
         if (cheDoNhieuNguoi)
-            return;
+        {
+            int idx = TimChiSoCheckpoint(other.transform) + 1;   // server đếm từ 1
+            if (idx > 0) StartCoroutine(GuiCheckpointLenServer(idx));
+        }
 
+        // Ăn ngay trên máy mình
         other.gameObject.SetActive(false);
         QuaCheckPoint();
     }
@@ -2402,6 +2407,7 @@ public class GameManager : MonoBehaviour
 
     private void OnServerCheckpointCollected(int index)
     {
+        if (daGuiCheckpoint.Contains(index)) return;
         if (!cheDoNhieuNguoi || danhSachDongXu == null || index < 1 || index > danhSachDongXu.Length)
             return;
 
@@ -2485,7 +2491,39 @@ public class GameManager : MonoBehaviour
             choXacNhanThang = false;
         }
     }
+    private readonly HashSet<int> daGuiCheckpoint = new HashSet<int>();
 
+    // Tìm đồng xu vừa chạm nằm ở vị trí thứ mấy trong danhSachDongXu (đã sort)
+    private int TimChiSoCheckpoint(Transform t)
+    {
+        if (danhSachDongXu == null) return -1;
+        for (; t != null; t = t.parent)
+            for (int i = 0; i < danhSachDongXu.Length; i++)
+                if (danhSachDongXu[i] != null && danhSachDongXu[i].transform == t) return i;
+        return -1;
+    }
+
+    // Báo server "tôi vừa ăn checkpoint số idx"; mỗi checkpoint chỉ gửi 1 lần
+    private IEnumerator GuiCheckpointLenServer(int idx)
+    {
+        if (!daGuiCheckpoint.Add(idx)) yield break;
+
+        TcpGameplaySync sync = FindFirstObjectByType<TcpGameplaySync>();
+        if (sync == null) { daGuiCheckpoint.Remove(idx); yield break; }
+
+        var task = sync.SendGameEventAsync(new Req
+        {
+            command = "GAME_EVENT",
+            gameEventType = "CHECKPOINT",
+            checkpointIndex = idx
+        });
+        float han = Time.unscaledTime + 4f;
+        while (!task.IsCompleted && Time.unscaledTime < han) yield return null;
+
+        bool ok = task.IsCompleted && !task.IsFaulted && !task.IsCanceled &&
+                  task.Result != null && task.Result.success;
+        if (!ok) daGuiCheckpoint.Remove(idx);   // lỗi mạng thì cho gửi lại
+    }
     private void OnServerGameResult(Resp result)
     {
         if (!cheDoNhieuNguoi || result == null || serverResultHandled || coKetQua) return;
@@ -2558,7 +2596,8 @@ public class GameManager : MonoBehaviour
 
     private void OnServerPlayerDisconnected(string eventType, string username)
     {
-        // Người đang xem rời phòng -> tự chuyển mục tiêu (giống OnPlayerLeftRoom của Photon)
+        if (cheDoNhieuNguoi && !string.Equals(username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
+            HienThongBaoSuKien((username ?? "PLAYER").ToUpperInvariant() + " LEFT THE RACE", Color.yellow, 3f);
         if (cheDoNhieuNguoi && dangXemTran)
             LamMoiMucTieuXem();
     }
@@ -2569,7 +2608,18 @@ public class GameManager : MonoBehaviour
         int? serverCoins = null,
         int? serverReward = null)
     {
-        if (!daBatDauDua || ketThucGame || winGame || daBiLoai || daCoNguoiThang) return;
+        bool tuServer = serverReward.HasValue || serverCoins.HasValue;
+        if (!daBatDauDua || daCoNguoiThang) return;
+        if (!tuServer && (ketThucGame || winGame || daBiLoai)) return;
+
+        if (tuServer)
+        {
+            // Server là nguồn quyết định: dù máy mình lỡ hết giờ vẫn phải được tính thắng
+            daBiLoai = false;
+            dangXemTran = false;
+            if (thanhXem != null) thanhXem.SetActive(false);
+            if (eliminatePanelObject != null) eliminatePanelObject.SetActive(false);
+        }
 
         daCoNguoiThang = true;
         choXacNhanThang = false;
@@ -2600,6 +2650,7 @@ public class GameManager : MonoBehaviour
                 PlayerInventory.ApplyServerCoins(serverCoins.Value);
             else if (coinsHienTai < coinsMongDoi)
                 PlayerInventory.AddCoins(coinsMongDoi - coinsHienTai);
+            MatchHistorySystem.LuuKetQuaTranMultiDaXacNhan(xuNhan);
         }
         else if (!cheDoNhieuNguoi && LauncherArgs.HasLauncher)
         {
@@ -2941,6 +2992,11 @@ public class GameManager : MonoBehaviour
 
         dangXemTran = true;
         camXem = LayMainCam();
+        if (camXem != null)   // <-- THÊM 5 DÒNG NÀY
+        {
+            CinemachineBrain brain = camXem.GetComponent<CinemachineBrain>();
+            if (brain != null) brain.enabled = false;   // không tắt thì Cinemachine giành lại camera
+        }
         if (coinText != null) coinText.gameObject.SetActive(false);
 
         if (thanhXem == null)
