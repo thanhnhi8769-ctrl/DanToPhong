@@ -49,6 +49,7 @@ namespace DanToPhong.Server
             string password = req.Password ?? string.Empty;
             string fullName = (req.FullName ?? string.Empty).Trim();
             string? email = string.IsNullOrWhiteSpace(req.Email) ? null : req.Email.Trim();
+            string? emailNorm = email?.ToLowerInvariant();
             DateTime? birthday = req.Birthday?.Date;
             string? gender = string.IsNullOrWhiteSpace(req.Gender) ? null : req.Gender.Trim();
             string? avatarPath = string.IsNullOrWhiteSpace(req.AvatarPath) ? null : req.AvatarPath.Trim();
@@ -64,15 +65,22 @@ namespace DanToPhong.Server
                 if (count > 0)
                     return (false, ErrorCodes.UserExists, "Tên đăng nhập đã tồn tại.", null);
             }
-
+            if (emailNorm != null)
+            {
+                await using var emailCmd = new SqlCommand(
+                    "SELECT COUNT(1) FROM dbo.NguoiDung WHERE EmailNormalized = @EmailNorm;", conn);
+                emailCmd.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = emailNorm;
+                if (Convert.ToInt32(await emailCmd.ExecuteScalarAsync(token).ConfigureAwait(false)) > 0)
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
+            }
             // Dùng ID client gợi ý nếu đúng 6 chữ số và chưa ai dùng, không thì cấp số mới
             racerId = await CapRacerIdAsync(conn, racerId, token).ConfigureAwait(false);
 
             var (hash, salt) = MatKhau.BamMatKhau(password);
 
             const string insertSql = @"
-                INSERT INTO dbo.NguoiDung (RacerId, Username, PasswordHash, PasswordSalt, FullName, Email, Birthday, Gender, AvatarPath, Coins)
-                VALUES (@RacerId, @Username, @PasswordHash, @PasswordSalt, @FullName, @Email, @Birthday, @Gender, @AvatarPath, @Coins);";
+    INSERT INTO dbo.NguoiDung (RacerId, Username, PasswordHash, PasswordSalt, FullName, Email, EmailNormalized, Birthday, Gender, AvatarPath, Coins)
+    VALUES (@RacerId, @Username, @PasswordHash, @PasswordSalt, @FullName, @Email, @EmailNorm, @Birthday, @Gender, @AvatarPath, @Coins);";
 
             try
             {
@@ -83,6 +91,7 @@ namespace DanToPhong.Server
                 insertCmd.Parameters.Add("@PasswordSalt", SqlDbType.NVarChar, 64).Value = salt;
                 insertCmd.Parameters.Add("@FullName", SqlDbType.NVarChar, 100).Value = fullName;
                 insertCmd.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = (object?)email ?? DBNull.Value;
+                insertCmd.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = (object?)emailNorm ?? DBNull.Value;
                 insertCmd.Parameters.Add("@Birthday", SqlDbType.Date).Value = (object?)birthday ?? DBNull.Value;
                 insertCmd.Parameters.Add("@Gender", SqlDbType.NVarChar, 20).Value = (object?)gender ?? DBNull.Value;
                 insertCmd.Parameters.Add("@AvatarPath", SqlDbType.NVarChar, 260).Value = (object?)avatarPath ?? DBNull.Value;
@@ -95,6 +104,8 @@ namespace DanToPhong.Server
             {
                 if (ex.Message.Contains("RacerId", StringComparison.OrdinalIgnoreCase))
                     return (false, ErrorCodes.ServerError, "Không cấp được ID, vui lòng bấm Register lại.", null);
+                if (ex.Message.Contains("EmailNormalized", StringComparison.OrdinalIgnoreCase))
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
 
                 return (false, ErrorCodes.UserExists, "Tên đăng nhập đã tồn tại.", null);
             }
@@ -555,6 +566,17 @@ namespace DanToPhong.Server
 
             if (newPassword != null && MatKhau.KiemTraMatKhau(newPassword, passwordHash, passwordSalt))
                 return (false, ErrorCodes.InvalidInput, "New password must be different from the current password.", null);
+            string? emailNorm = string.IsNullOrWhiteSpace(email) ? null : email.Trim().ToLowerInvariant();
+            if (emailNorm != null)
+            {
+                await using var dup = new SqlCommand(@"
+        SELECT COUNT(1) FROM dbo.NguoiDung
+        WHERE EmailNormalized=@EmailNorm AND UserId<>@UserId;", conn, tx);
+                dup.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = emailNorm;
+                dup.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+                if (Convert.ToInt32(await dup.ExecuteScalarAsync(token).ConfigureAwait(false)) > 0)
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
+            }
 
             string? newHash = null;
             string? newSalt = null;
@@ -564,17 +586,28 @@ namespace DanToPhong.Server
             await using (var update = new SqlCommand(@"
                 UPDATE dbo.NguoiDung
                 SET Email=CASE WHEN @UpdateEmail=1 THEN @Email ELSE Email END,
+EmailNormalized=CASE WHEN @UpdateEmail=1 THEN @EmailNorm ELSE EmailNormalized END,
                     PasswordHash=CASE WHEN @UpdatePassword=1 THEN @PasswordHash ELSE PasswordHash END,
                     PasswordSalt=CASE WHEN @UpdatePassword=1 THEN @PasswordSalt ELSE PasswordSalt END
                 WHERE UserId=@UserId;", conn, tx))
             {
-                update.Parameters.Add("@UpdateEmail", SqlDbType.Bit).Value = email != null;
-                update.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = (object?)email ?? DBNull.Value;
+                update.Parameters.Add("@UpdateEmail", SqlDbType.Bit).Value = !string.IsNullOrWhiteSpace(email);
+                update.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = (object?)email?.Trim() ?? DBNull.Value;
+                update.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = (object?)emailNorm ?? DBNull.Value;
                 update.Parameters.Add("@UpdatePassword", SqlDbType.Bit).Value = newPassword != null;
                 update.Parameters.Add("@PasswordHash", SqlDbType.NVarChar, 128).Value = (object?)newHash ?? DBNull.Value;
                 update.Parameters.Add("@PasswordSalt", SqlDbType.NVarChar, 64).Value = (object?)newSalt ?? DBNull.Value;
                 update.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
-                if (await update.ExecuteNonQueryAsync(token).ConfigureAwait(false) != 1)
+                int updated;
+                try
+                {
+                    updated = await update.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+                catch (SqlException ex) when (ex.Number is 2627 or 2601)
+                {
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
+                }
+                if (updated != 1)
                     return (false, ErrorCodes.AuthFailed, "Account was not found.", null);
             }
 

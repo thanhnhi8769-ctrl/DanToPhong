@@ -23,6 +23,7 @@ public class MatchHistorySystem : MonoBehaviour
         public string cheDo;
         public string ketQua;
         public int xuNhanDuoc;
+       
     }
 
     [Serializable]
@@ -39,6 +40,7 @@ public class MatchHistorySystem : MonoBehaviour
     private static bool daLuuTranHienTai = false;
     private static string soloMatchId = string.Empty;
     private static string soloMatchScene = string.Empty;
+    private static Task pendingStart = Task.CompletedTask;
     private GameObject panelLichSu;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -52,6 +54,13 @@ public class MatchHistorySystem : MonoBehaviour
 
         OnSceneLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);
     }
+    private static bool LaSolo()
+    {
+        GameManager gm = GameManager.Instance;
+        if (gm != null) return !gm.CheDoNhieuNguoi;
+        return string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
+               string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
@@ -59,13 +68,12 @@ public class MatchHistorySystem : MonoBehaviour
         soloMatchId = string.Empty;
         soloMatchScene = string.Empty;
 
-        bool laTranSolo = string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
-                          string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase);
+        bool laTranSolo = LaSolo();
 
         if (LauncherArgs.HasLauncher && laTranSolo && IsRaceScene(scene.name))
         {
             soloMatchScene = scene.name;
-            _ = StartSoloMatchAsync(scene.name);
+            pendingStart = StartSoloMatchAsync(scene.name);   // và pendingStart = StartSoloMatchAsync(soloMatchScene);
         }
 
         if (scene.name.ToLowerInvariant().Contains("menu"))
@@ -81,16 +89,24 @@ public class MatchHistorySystem : MonoBehaviour
     public static void BatDauTranMoi()
     {
         daLuuTranHienTai = false;
+
+        string sceneName = SceneManager.GetActiveScene().name;
+        bool cungScene = string.Equals(soloMatchScene, sceneName, StringComparison.Ordinal);
+        soloMatchScene = sceneName;
+
+        GameManager gm = GameManager.Instance;
+        bool laTranSolo = gm != null && !gm.CheDoNhieuNguoi;
+        bool raceScene = IsRaceScene(sceneName);
+
+        if (!(LauncherArgs.HasLauncher && laTranSolo && raceScene))
+            return;
+
+        // Đã có ticket hoặc request đang chạy cho scene này thì không start lại
+        if (cungScene && (!string.IsNullOrWhiteSpace(soloMatchId) || !pendingStart.IsCompleted))
+            return;
+
         soloMatchId = string.Empty;
-        soloMatchScene = SceneManager.GetActiveScene().name;
-
-        bool laTranSolo = string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
-                          string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase);
-
-        if (LauncherArgs.HasLauncher && laTranSolo && IsRaceScene(soloMatchScene))
-        {
-            _ = StartSoloMatchAsync(soloMatchScene);
-        }
+        pendingStart = StartSoloMatchAsync(sceneName);
     }
 
     public static void LuuKetQuaTran(bool thang, int xuThuong)
@@ -107,7 +123,6 @@ public class MatchHistorySystem : MonoBehaviour
             }
             return;
         }
-
         _ = LuuKetQuaTranAsync(xuThuong);
     }
     public static void LuuKetQuaTranMultiDaXacNhan(int xuThuong)
@@ -119,8 +134,8 @@ public class MatchHistorySystem : MonoBehaviour
         if (daLuuTranHienTai)
             return 0;
 
-        bool laTranSolo = string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
-                          string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase);
+        bool laTranSolo = LaSolo();
+        Debug.LogWarning($"[MatchHistory] LuuKetQuaTranAsync solo={laTranSolo} ticket='{soloMatchId}' scene='{soloMatchScene}' ready={ServerClient.Ready} room='{LauncherArgs.Room}'");
 
         int xuDaXacNhan = xuThuong;
         if (LauncherArgs.HasLauncher)
@@ -128,22 +143,19 @@ public class MatchHistorySystem : MonoBehaviour
             xuDaXacNhan = 0;
             if (ServerClient.Ready)
             {
+                if (laTranSolo && string.IsNullOrWhiteSpace(soloMatchId))
+                    await pendingStart;
                 if (laTranSolo)
                 {
                     string sceneName = !string.IsNullOrWhiteSpace(soloMatchScene)
                         ? soloMatchScene
                         : SceneManager.GetActiveScene().name;
 
-                    if (string.IsNullOrWhiteSpace(soloMatchId) && IsRaceScene(sceneName))
-                    {
-                        soloMatchScene = sceneName;
-                        await StartSoloMatchAsync(sceneName);
-                    }
-
+                    int thuongSolo = xuThuong > 0 ? xuThuong : 10;
                     if (!string.IsNullOrWhiteSpace(soloMatchId))
                     {
                         bool confirmed = await FinishSoloMatchAsync(sceneName, won: true);
-                        xuDaXacNhan = confirmed ? xuThuong : 0;
+                        xuDaXacNhan = confirmed ? thuongSolo : 0;
                     }
                     else
                     {
@@ -158,6 +170,7 @@ public class MatchHistorySystem : MonoBehaviour
                         try
                         {
                             Resp response = await ServerClient.CallAsync(new Req { command = "LAYKHO" });
+
                             if (response != null && response.success && response.inventory != null &&
                                 response.inventory.coins >= coinsBefore + xuThuong)
                             {
@@ -197,8 +210,7 @@ public class MatchHistorySystem : MonoBehaviour
         data.tongTran++;
         if (thang) data.soTranThang++;
 
-        bool laSolo = forceSolo ?? (string.IsNullOrWhiteSpace(LauncherArgs.Room) ||
-                                   string.Equals(LauncherArgs.Mode, "single", StringComparison.OrdinalIgnoreCase));
+        bool laSolo = forceSolo ?? LaSolo();
         bool laMulti = !laSolo;
 
         int xeIdx = VehicleCatalog.GetSelectedIndex();
@@ -254,29 +266,29 @@ public class MatchHistorySystem : MonoBehaviour
 
     private static async Task StartSoloMatchAsync(string sceneName)
     {
-        string ticket = string.Empty;
-        try
+        Debug.LogWarning($"[MatchHistory] StartSoloMatchAsync enter scene={sceneName} daLuu={daLuuTranHienTai} soloScene={soloMatchScene}");
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            Resp response = await ServerClient.CallAsync(new Req
+            if (daLuuTranHienTai || !string.Equals(soloMatchScene, sceneName, StringComparison.Ordinal))
             {
-                command = "SOLO_START",
-                mapName = sceneName
-            });
-            if (response != null && response.success)
-                ticket = response.matchId ?? string.Empty;
-
-            if (string.IsNullOrWhiteSpace(ticket))
-            {
-                Debug.LogWarning("[MatchHistory] The server did not issue a solo match ticket.");
+                Debug.LogWarning($"[MatchHistory] StartSoloMatchAsync aborted daLuu={daLuuTranHienTai} soloScene={soloMatchScene}");
                 return;
             }
-
-            if (!daLuuTranHienTai && string.Equals(soloMatchScene, sceneName, StringComparison.Ordinal))
-                soloMatchId = ticket;
-        }
-        catch (Exception ex)
-        {
-            Debug.LogWarning("[MatchHistory] Could not start a server-tracked solo match: " + ex.GetType().Name);
+            try
+            {
+                Resp response = await ServerClient.CallAsync(new Req { command = "SOLO_START", mapName = sceneName });
+                Debug.LogWarning($"[MatchHistory] SOLO_START scene={sceneName} ok={response?.success} id={response?.matchId} msg={response?.message}");
+                if (response != null && response.success && !string.IsNullOrWhiteSpace(response.matchId))
+                {
+                    soloMatchId = response.matchId;
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[MatchHistory] SOLO_START failed: " + ex.GetType().Name);
+            }
+            await Task.Delay(1000);
         }
     }
 
@@ -295,15 +307,23 @@ public class MatchHistorySystem : MonoBehaviour
                 mapName = sceneName,
                 gameEventType = won ? "WIN" : "LOSE"
             });
+            Debug.LogWarning($"[MatchHistory] SOLO_FINISH id={matchId} ok={response?.success} msg={response?.message}");
             if (response == null || !response.success)
             {
                 Debug.LogWarning("[MatchHistory] The server did not confirm the solo match result.");
                 return false;
             }
 
+
             if (won)
             {
-                await ServerClient.CallAsync(new Req { command = "LAYKHO" });
+                try
+                {
+                    Resp khoResp = await ServerClient.CallAsync(new Req { command = "LAYKHO" });
+                    if (khoResp != null && khoResp.success && khoResp.inventory != null)
+                        PlayerInventory.ApplyServerCoins(khoResp.inventory.coins);
+                }
+                catch { }
             }
 
             if (string.Equals(soloMatchId, matchId, StringComparison.Ordinal))

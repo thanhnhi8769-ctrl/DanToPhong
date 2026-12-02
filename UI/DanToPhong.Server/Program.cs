@@ -43,7 +43,7 @@ namespace DanToPhong.Server
         private static readonly object ClientIpCapacityGate = new();
         private static readonly Dictionary<IPAddress, int> ActiveClientsByIp = new();
         private static readonly TimeSpan DisconnectNoticeAfter = TimeSpan.FromSeconds(6);
-        private static readonly TimeSpan SessionCloseAfter = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan SessionCloseAfter = TimeSpan.FromMinutes(10);
         private const int MaxLoginAttemptsPerWindow = 5;
         private static readonly TimeSpan LoginAttemptWindow = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan LoginLockDuration = TimeSpan.FromMinutes(5);
@@ -192,6 +192,8 @@ private static void RemoveUserUdpSessions(int userId)
         private static async Task Main()
         {
             Console.OutputEncoding = System.Text.Encoding.UTF8;
+            Console.WriteLine($"[BOOT] Build {System.Reflection.Assembly.GetExecutingAssembly().GetName().Version} " +
+                  $"exe={Environment.ProcessPath} pid={Environment.ProcessId} started={DateTime.Now:HH:mm:ss}");
 
             if (string.IsNullOrWhiteSpace(ConnectionString))
                 throw new InvalidOperationException("Set DANTOPHONG_DB_CONNECTION before starting the server.");
@@ -804,7 +806,6 @@ private static void RemoveUserUdpSessions(int userId)
                     Commands.ReportRoomScene => HandleReportRoomScene(session, req),
                     Commands.StartSoloMatch => HandleStartSoloMatch(session, req),
                     Commands.FinishSoloMatch => await HandleFinishSoloMatchAsync(session, req, repo, token).ConfigureAwait(false),
-                    "ADD_COINS" => await HandleAddCoinsAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GameInput => await HandleGameInputAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GameState => await HandleGameStateAsync(session, req, repo, token).ConfigureAwait(false),
                     Commands.GameStream => HandleGameStream(session),
@@ -1076,16 +1077,24 @@ private static void RemoveUserUdpSessions(int userId)
             DateTime now = DateTime.UtcNow;
             lock (SoloMatchGate)
             {
-                if (ActiveSoloMatchByUser.TryGetValue(userId, out Guid existingId) &&
-                    SoloMatchTickets.TryGetValue(existingId, out SoloMatchTicket? existing) &&
-                    now - existing.StartedAt < TimeSpan.FromHours(2))
+                if (ActiveSoloMatchByUser.TryGetValue(userId, out Guid liveId) &&
+                    SoloMatchTickets.TryGetValue(liveId, out SoloMatchTicket? live) &&
+                    live.State == 0 &&
+                    string.Equals(live.MapName, mapName, StringComparison.OrdinalIgnoreCase) &&
+                    now - live.StartedAt < TimeSpan.FromMinutes(30))
                 {
-                    return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "A solo match is already active for this account." };
+                    return new ResponsePacket
+                    {
+                        Success = true,
+                        Code = ErrorCodes.Ok,
+                        Message = "Solo match already started.",
+                        MatchId = liveId.ToString("N"),
+                        MapName = mapName
+                    };
                 }
 
-                if (ActiveSoloMatchByUser.TryGetValue(userId, out existingId))
+                if (ActiveSoloMatchByUser.TryRemove(userId, out Guid existingId))
                 {
-                    ActiveSoloMatchByUser.TryRemove(userId, out _);
                     SoloMatchTickets.TryRemove(existingId, out _);
                 }
 
@@ -1110,10 +1119,10 @@ private static void RemoveUserUdpSessions(int userId)
         }
 
         private static async Task<ResponsePacket> HandleFinishSoloMatchAsync(
-            ClientSession session,
-            RequestPacket request,
-            NguoiDungRepository repo,
-            CancellationToken token)
+    ClientSession session,
+    RequestPacket request,
+    NguoiDungRepository repo,
+    CancellationToken token)
         {
             if (!session.AuthenticatedUserId.HasValue)
                 return Unauth();
@@ -1135,6 +1144,7 @@ private static void RemoveUserUdpSessions(int userId)
                 if (lostState == 0)
                     match.Won = false;
                 ActiveSoloMatchByUser.TryRemove(match.UserId, out _);
+                SoloMatchTickets.TryRemove(matchId, out _);
                 return await InvResp(session, repo, token, true, ErrorCodes.Ok, "Solo match result recorded.").ConfigureAwait(false);
             }
             if (outcome != "WIN")
@@ -1145,6 +1155,7 @@ private static void RemoveUserUdpSessions(int userId)
             int state = Interlocked.CompareExchange(ref match.State, 1, 0);
             if (state == 2)
             {
+                SoloMatchTickets.TryRemove(matchId, out _);
                 if (!match.Won)
                     return new ResponsePacket { Success = false, Code = ErrorCodes.InvalidInput, Message = "This solo match was already recorded as a loss." };
                 return await InvResp(session, repo, token, true, ErrorCodes.Ok, "Solo match reward was already applied.").ConfigureAwait(false);
@@ -1155,9 +1166,11 @@ private static void RemoveUserUdpSessions(int userId)
             try
             {
                 await repo.AwardRaceWinnerAsync(matchId, match.UserId, SoloWinRewardCoins, token).ConfigureAwait(false);
+                repo.XoaCacheKhoSauGiaoDich(match.UserId);
                 match.Won = true;
                 Volatile.Write(ref match.State, 2);
                 ActiveSoloMatchByUser.TryRemove(match.UserId, out _);
+                SoloMatchTickets.TryRemove(matchId, out _);
                 return await InvResp(session, repo, token, true, ErrorCodes.Ok, $"Solo win reward: {SoloWinRewardCoins} coins.").ConfigureAwait(false);
             }
             catch
@@ -1316,6 +1329,7 @@ private static void RemoveUserUdpSessions(int userId)
                     int coins = await repo.AwardRaceWinnerAsync(
                         matchId, winnerUserId, TcpGameRoomRegistry.WinnerRewardCoins, token).ConfigureAwait(false);
                     TcpGameRoomRegistry.CompleteWinnerReward(roomCode, succeeded: true, coins: coins);
+                    repo.XoaCacheKhoSauGiaoDich(winnerUserId);
                 }
                 catch
                 {

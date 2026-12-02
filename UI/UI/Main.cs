@@ -24,6 +24,8 @@ namespace UI
         private int _roomsBuiltWidth;
 
         private string _racerId = "";
+        private Button? _btnRandomJoin;
+        private bool _isRandomJoining;
         private Label? _lblRacerIdCaption, _lblRacerIdValue;
 
         private string DuongDanAvatarLocal => Path.Combine(
@@ -342,6 +344,7 @@ namespace UI
             if (btnJoinRoom1 != null) btnJoinRoom1.Enabled = enabled;
             if (btnJoinRoom3 != null) btnJoinRoom3.Enabled = enabled;
             if (btnCreateRoom != null) btnCreateRoom.Enabled = enabled;
+            if (_btnRandomJoin != null) _btnRandomJoin.Enabled = enabled && !_isRandomJoining;
         }
 
         private void btnSinglePlayer_Click(object? sender, EventArgs e)
@@ -539,24 +542,40 @@ namespace UI
         {
             if (_roomsPanel != null) return;
 
-            // Ẩn vĩnh viễn 3 dòng cố định cũ
+            // Ẩn vĩnh viễn 3 dòng cố định cũ và nút Create Room cũ
             foreach (Control c in new Control[]
             {
-                lblRoom1Title, lblRoom1Info, btnJoinRoom1,
-                lblRoom2Title, lblRoom2Info, btnSpectateRoom2,
-                lblRoom3Title, lblRoom3Info, btnJoinRoom3
+        lblRoom1Title, lblRoom1Info, btnJoinRoom1,
+        lblRoom2Title, lblRoom2Info, btnSpectateRoom2,
+        lblRoom3Title, lblRoom3Info, btnJoinRoom3
             })
                 c.Visible = false;
+
+            if (btnCreateRoom != null)
+                btnCreateRoom.Visible = false;
+
+            _btnRandomJoin = new Button
+            {
+                Text = "Random Join",
+                Size = new Size(200, 48),
+                FlatStyle = FlatStyle.Flat,
+                Font = btnCreateRoom?.Font ?? new Font("Segoe UI", 11F, FontStyle.Bold),
+                ForeColor = btnCreateRoom?.ForeColor ?? Color.White,
+                BackColor = btnCreateRoom?.BackColor ?? Color.FromArgb(178, 22, 30),
+                Cursor = Cursors.Hand
+            };
+            _btnRandomJoin.FlatAppearance.BorderSize = 0;
+            _btnRandomJoin.Click += BtnRandomJoin_Click;
+            cardRooms.Controls.Add(_btnRandomJoin);
 
             _roomsPanel = new Panel
             {
                 AutoScroll = true,
                 BackColor = cardRooms.BackColor
             };
-            _roomsPanel.MouseEnter += (_, _) => _roomsPanel.Focus();   // để lăn chuột được
+            _roomsPanel.MouseEnter += (_, _) => _roomsPanel.Focus(); // để lăn chuột được
             cardRooms.Controls.Add(_roomsPanel);
         }
-
         // Dòng "Racer ID" trong tab Racer (bấm vào để sao chép, gửi cho bạn bè mời)
         private void KhoiTaoRacerId()
         {
@@ -1538,7 +1557,7 @@ namespace UI
                 using Font f = new Font("Segoe UI", 11F);
                 TextRenderer.DrawText(
                     e.Graphics,
-                    "No open rooms yet.\nPress Create Room to host one,\nor use Multiplayer to join by code.",
+                    "No open rooms yet.\nPress Random Join to host or match,\nor use Multiplayer to join by code.",
                     f,
                     new Rectangle(52, 230, cardRooms.Width - 104, 100),
                     Color.FromArgb(110, 102, 118),
@@ -1767,14 +1786,29 @@ namespace UI
             }
 
             // --- ROOMS ---
-            btnCreateRoom.Size = new Size(cardWidth - 104, 48);
-            btnCreateRoom.Location = new Point(52, cardHeight - btnCreateRoom.Height - 24);
+            int roomBtnH = 48;
+            int roomBtnW = cardWidth - 104;
+            int roomBtnX = 52;
+            int roomBtnY = cardHeight - roomBtnH - 24;
+
+            if (btnCreateRoom != null)
+            {
+                btnCreateRoom.Visible = false;
+                btnCreateRoom.Size = new Size(roomBtnW, roomBtnH);
+                btnCreateRoom.Location = new Point(roomBtnX, roomBtnY);
+            }
+
+            if (_btnRandomJoin != null)
+            {
+                _btnRandomJoin.Size = new Size(roomBtnW, roomBtnH);
+                _btnRandomJoin.Location = new Point(roomBtnX, roomBtnY);
+            }
 
             Label[] roomTitles = { lblRoom1Title, lblRoom2Title, lblRoom3Title };
             Label[] roomInfos = { lblRoom1Info, lblRoom2Info, lblRoom3Info };
             Button[] roomBtns = { btnJoinRoom1, btnSpectateRoom2, btnJoinRoom3 };
             int roomStartY = 216;
-            int roomAvailH = Math.Max(210, btnCreateRoom.Top - roomStartY - 16);
+            int roomAvailH = Math.Max(210, roomBtnY - roomStartY - 16);
             int roomStepY = Math.Min(92, Math.Max(74, roomAvailH / 3));
             for (int i = 0; i < 3; i++)
             {
@@ -1792,7 +1826,7 @@ namespace UI
             {
                 int top = 216;
                 _roomsPanel.Location = new Point(40, top);
-                _roomsPanel.Size = new Size(cardWidth - 80, Math.Max(120, btnCreateRoom.Top - top - 16));
+                _roomsPanel.Size = new Size(cardWidth - 80, Math.Max(120, roomBtnY - top - 16));
                 RenderDanhSachPhong();
             }
             // --- RACER ---
@@ -1917,12 +1951,80 @@ namespace UI
             foreach (Button b in sideTabs) BoGocControl(b, 10);
             foreach (Button b in menuBtns) BoGocControl(b, 12);
             foreach (Button b in roomBtns) BoGocControl(b, 10);
-            BoGocControl(btnCreateRoom, 12);
+            if (_btnRandomJoin != null) BoGocControl(_btnRandomJoin, 12);
             BoGocControl(btnSubmitReview, 10);
 
             ResumeLayout(true);
         }
+        private async void BtnRandomJoin_Click(object? sender, EventArgs e)
+        {
+            if (_isRandomJoining) return;
 
+            if (_netClient == null || string.IsNullOrEmpty(_netClient.Token))
+            {
+                PopupNoticeForm.ShowNotice(this, "Game",
+                    "Chưa có phiên đăng nhập với server. Hãy đăng nhập lại.",
+                    PopupNoticeForm.NoticeKind.Warning);
+                return;
+            }
+
+            _isRandomJoining = true;
+            SetLauncherButtonsEnabled(false);
+            if (_btnRandomJoin != null) _btnRandomJoin.Text = "Finding room...";
+
+            try
+            {
+                ResponsePacket r = await _netClient.GetRoomsAsync();
+                if (IsDisposed) return;
+
+                List<RoomItem> waitingRooms = new();
+                if (r.Success && r.Rooms != null)
+                {
+                    List<RoomItem> latestRooms = r.Rooms.Select(x => new RoomItem
+                    {
+                        RoomCode = x.Code,
+                        HostName = x.HostName,
+                        CurrentPlayers = x.CurrentPlayers,
+                        MaxPlayers = x.MaxPlayers,
+                        IsRacing = x.IsRacing
+                    }).ToList();
+
+                    SetRooms(latestRooms);
+
+                    waitingRooms = latestRooms
+                        .Where(room => !room.IsRacing && room.CurrentPlayers < room.MaxPlayers)
+                        .ToList();
+                }
+
+                if (waitingRooms.Count > 0)
+                {
+                    RoomItem chosen = waitingRooms[Random.Shared.Next(waitingRooms.Count)];
+                    KhoiChayGame("room", chosen.RoomCode);
+                }
+                else
+                {
+                    KhoiChayGame("create");
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Random join failed: {ex.GetType().Name}");
+                PopupNoticeForm.ShowNotice(this, "Random Join",
+                    "Không thể tìm phòng ngẫu nhiên lúc này.",
+                    PopupNoticeForm.NoticeKind.Warning);
+            }
+            finally
+            {
+                _isRandomJoining = false;
+                if (!IsDisposed)
+                {
+                    if (_btnRandomJoin != null) _btnRandomJoin.Text = "Random Join";
+                    SetLauncherButtonsEnabled(true);
+                }
+            }
+        }
+
+        
         private void CanChinhLayoutSettingsTrongMain(int cardWidth, int cardHeight)
         {
             int outerPad = 36;

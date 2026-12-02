@@ -262,7 +262,6 @@ public class GameManager : MonoBehaviour
 
     private void Awake()
     {
-        Debug.unityLogger.logEnabled = false;
         if (instance != null && instance != this)
         {
             if (instance.gameObject.scene == gameObject.scene)
@@ -1284,6 +1283,7 @@ public class GameManager : MonoBehaviour
     private void BatDauDua()
     {
         if (daBatDauDua) return;
+        XacDinhCheDo();
         daBatDauDua = true;
         dangDemBatDau = false;
         thoiDiemBatDauDua = Time.time;
@@ -1294,16 +1294,29 @@ public class GameManager : MonoBehaviour
         AnTatCaPanel();
         if (readyStatusText != null) readyStatusText.gameObject.SetActive(false);
         if (timeGameObject != null) timeGameObject.SetActive(true);
+        Debug.LogWarning($"[GameManager] BatDauDua multi={cheDoNhieuNguoi} room='{LauncherArgs.Room}'");
+        if (!cheDoNhieuNguoi)
+            MatchHistorySystem.BatDauTranMoi();
 
         if (cheDoNhieuNguoi)
-        {
-            TcpGameplaySync sync = FindFirstObjectByType<TcpGameplaySync>();
-            if (sync != null)
-                sync.BeginRaceNetworking();
-        }
+            StartCoroutine(BatDauMangSauKhiLayRoomState());
 
         BatNhacNen();
         HienThiThoiGianGame();
+    }
+    private IEnumerator BatDauMangSauKhiLayRoomState()
+    {
+        TcpGameplaySync sync = LaySync();
+        if (sync == null) yield break;
+
+        var t = ServerClient.CallAsync(new Req { command = "ROOM_STATE" });
+        float han = Time.unscaledTime + 3f;
+        while (!t.IsCompleted && Time.unscaledTime < han) yield return null;
+
+        if (t.IsCompleted && !t.IsFaulted && !t.IsCanceled && t.Result != null && t.Result.success)
+            sync.ConfigureRoomState(t.Result);
+
+        sync.BeginRaceNetworking();
     }
 
     // Báo READY lên server, có thử lại; thất bại hẳn thì trả nút về để người chơi bấm lại
@@ -2017,7 +2030,11 @@ public class GameManager : MonoBehaviour
         r.sizeDelta = new Vector2(600f, 70f);
         t.text = $"+{xuNhanDuoc} COINS";
     }
-
+    private void LateUpdate()
+    {
+        if (dangXemTran && !dangQuanhXe)
+            CapNhatCameraXemTran();
+    }
     private void Update()
     {
         ProcessRaceRoomEvents();
@@ -2113,10 +2130,7 @@ public class GameManager : MonoBehaviour
         }
 
         if (dangXemTran)
-        {
-            CapNhatCameraXemTran();
-            return;
-        }
+            return;   // camera xem trận chạy trong LateUpdate
 
         // Đã về đích và đang chờ server xác nhận: dừng đồng hồ để không bị loại oan
         bool dangDua = daBatDauDua && !daBiLoai && !ketThucGame && !winGame && !choXacNhanThang;
@@ -2407,17 +2421,20 @@ public class GameManager : MonoBehaviour
 
     private void OnServerCheckpointCollected(int index)
     {
-        if (daGuiCheckpoint.Contains(index)) return;
-        if (!cheDoNhieuNguoi || danhSachDongXu == null || index < 1 || index > danhSachDongXu.Length)
-            return;
+        if (!cheDoNhieuNguoi || danhSachDongXu == null) return;
 
-        GameObject checkpoint = danhSachDongXu[index - 1];
-        if (checkpoint == null || !checkpoint.activeSelf)
-            return;
-        checkpoint.SetActive(false);
-        QuaCheckPoint();
+        int i = index - 1;   // server đếm từ 1, mảng đếm từ 0
+        if (i < 0 || i >= danhSachDongXu.Length) return;
+
+        GameObject cp = danhSachDongXu[i];
+        if (cp != null && cp.activeSelf) cp.SetActive(false);
     }
-
+    private TcpGameplaySync syncCache;
+    private TcpGameplaySync LaySync()
+    {
+        if (syncCache == null) syncCache = FindFirstObjectByType<TcpGameplaySync>();
+        return syncCache;
+    }
     public void ChamNuoc()
     {
         if (!daBatDauDua || ketThucGame || winGame || daBiLoai || DangTrongThoiGianBaoVe()) return;
@@ -2468,8 +2485,7 @@ public class GameManager : MonoBehaviour
         for (int lan = 0; lan < 4; lan++)
         {
             if (serverResultHandled || coKetQua) yield break;
-
-            TcpGameplaySync sync = FindFirstObjectByType<TcpGameplaySync>();
+            TcpGameplaySync sync = LaySync();
             if (sync != null)
             {
                 var task = sync.SendGameEventAsync(new Req { command = "GAME_EVENT", gameEventType = loai });
@@ -2508,7 +2524,7 @@ public class GameManager : MonoBehaviour
     {
         if (!daGuiCheckpoint.Add(idx)) yield break;
 
-        TcpGameplaySync sync = FindFirstObjectByType<TcpGameplaySync>();
+        TcpGameplaySync sync = LaySync();
         if (sync == null) { daGuiCheckpoint.Remove(idx); yield break; }
 
         var task = sync.SendGameEventAsync(new Req
@@ -2560,7 +2576,7 @@ public class GameManager : MonoBehaviour
         // Người khác thắng
         daCoNguoiThang = true;
         if (!daBiLoai) MatchHistorySystem.LuuKetQuaTran(false, 0);
-        SetWinnerSpectatorTarget(winnerUserId);
+        SetWinnerSpectatorTarget(winnerUserId, winnerUsername);
 
         string message = string.IsNullOrWhiteSpace(resultMessage)
             ? (winnerUsername ?? "ANOTHER PLAYER").ToUpperInvariant() + " WON THE RACE!"
@@ -2573,9 +2589,20 @@ public class GameManager : MonoBehaviour
             HienKetQuaThua(message, true);
     }
 
-    private void SetWinnerSpectatorTarget(int winnerUserId)
+    private void SetWinnerSpectatorTarget(int winnerUserId, string winnerUsername)
     {
         actorNguoiThang = -1;
+
+        foreach (ScooterFusionSync s in FindObjectsByType<ScooterFusionSync>(FindObjectsSortMode.None))
+        {
+            if (s != null && !s.HasStateAuthority &&
+                string.Equals(s.NetUser.ToString(), winnerUsername, StringComparison.OrdinalIgnoreCase))
+            {
+                actorNguoiThang = s.transform.GetInstanceID();
+                return;
+            }
+        }
+
         foreach (RemoteCarController remote in FindObjectsByType<RemoteCarController>(FindObjectsSortMode.None))
         {
             if (remote != null && remote.gameObject.name.StartsWith(
@@ -2654,10 +2681,18 @@ public class GameManager : MonoBehaviour
         }
         else if (!cheDoNhieuNguoi && LauncherArgs.HasLauncher)
         {
-            int savedCoins = await MatchHistorySystem.LuuKetQuaTranAsync(xuNhan);
-            int coinsMongDoi = coinsTruocKhiCong + xuNhan;
-            if (savedCoins >= coinsMongDoi)
-                PlayerInventory.ApplyServerCoins(savedCoins);
+            int xacNhan = await MatchHistorySystem.LuuKetQuaTranAsync(xuNhan);
+            if (xacNhan > 0)
+                xuDaXacNhan = xacNhan;
+
+            try
+            {
+                Resp r = await ServerClient.CallAsync(new Req { command = "LAYKHO" });
+                if (r != null && r.success && r.inventory != null &&
+                    r.inventory.coins >= coinsTruocKhiCong + xuNhan)
+                    PlayerInventory.ApplyServerCoins(r.inventory.coins);
+            }
+            catch { }
         }
         else
         {

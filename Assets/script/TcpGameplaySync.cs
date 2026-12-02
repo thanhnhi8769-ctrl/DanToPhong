@@ -33,6 +33,12 @@ public sealed class TcpGameplaySync : MonoBehaviour
     private TextMeshProUGUI transportStatus;
     private GameManager gameManager;
     private bool eliminationStateSent;
+    private bool dungFusion;
+    private Fusion.NetworkRunner fusionRunner;
+    private bool DungXeTcp
+    {
+        get { return true; }
+    }
     private int dbgSent, dbgUdpRx, dbgSnapRx, dbgEvt;
     private string dbgLastEvt = "-";
     private string dbgErr = "-";
@@ -81,6 +87,11 @@ public sealed class TcpGameplaySync : MonoBehaviour
 
         configured = true;
         localCar = car;
+        dungFusion = false;
+
+        foreach (var p in replicas.Values)
+            if (p.Object != null) BoVaCham(p.Object, localCar);
+
         tickRate = Mathf.Clamp(updatesPerSecond, 15, 20);
 
         scooter controls = localCar.GetComponent<scooter>();
@@ -93,7 +104,6 @@ public sealed class TcpGameplaySync : MonoBehaviour
                 body.useGravity = false;
         }
     }
-    
 
     public void ConfigureRoomState(Resp response)
     {
@@ -135,7 +145,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
             udpStarting = true;
             _ = InitializeUdpChannelAsync(lifetime.Token);
         }
-
+        if (!DungXeTcp) return;
         if (response.roomPlayers != null)
         {
             foreach (RoomPlayerDto player in response.roomPlayers)
@@ -274,7 +284,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
                     }
                 }
 
-                await Task.Delay(TimeSpan.FromSeconds(interval), token);
+                await Task.Delay(TimeSpan.FromSeconds(interval * 0.7f), token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -384,6 +394,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
                 RoomReadyCountChanged?.Invoke(SoNguoiSanSang, SoNguoiTrongPhong);
             }
         }
+        if (!DungXeTcp) return;
 
         if (response.gamePlayers == null)
             return;
@@ -488,6 +499,54 @@ public sealed class TcpGameplaySync : MonoBehaviour
         remote.transform.rotation = goc;
     }
 
+    private static Material arrowMat;
+
+    private static Mesh arrowMesh;
+
+    private void GanIconMinimap(GameObject remote)
+    {
+        int layer = LayerMask.NameToLayer("Minimap");
+        if (layer < 0) return;
+
+        if (arrowMesh == null)
+        {
+            arrowMesh = new Mesh();
+            arrowMesh.vertices = new Vector3[]
+            {
+            new Vector3( 1.2f, 0f,  0.0f),
+            new Vector3(-0.9f, 0f,  0.85f),
+            new Vector3(-0.4f, 0f,  0.0f),
+            new Vector3(-0.9f, 0f, -0.85f)
+            };
+            arrowMesh.triangles = new int[] { 0, 2, 1, 0, 3, 2 };
+            arrowMesh.RecalculateNormals();
+        }
+
+        if (arrowMat == null)
+        {
+            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
+            if (unlit == null) unlit = Shader.Find("Unlit/Color");
+            arrowMat = new Material(unlit);
+            arrowMat.SetColor("_BaseColor", Color.red);
+            arrowMat.color = Color.red;
+        }
+
+        GameObject arrow = new GameObject("MinimapArrow");
+        arrow.layer = layer;
+        arrow.transform.SetParent(remote.transform, false);
+        arrow.transform.localPosition = new Vector3(0f, 3.5f, 0f);
+        arrow.transform.localRotation = Quaternion.identity;
+        arrow.transform.localScale = new Vector3(4.5f, 1f, 4.5f);
+        arrow.AddComponent<MeshFilter>().sharedMesh = arrowMesh;
+        arrow.AddComponent<MeshRenderer>().sharedMaterial = arrowMat;
+    }
+    private static void BoVaCham(GameObject x, GameObject y)
+    {
+        foreach (var a in x.GetComponentsInChildren<Collider>(true))
+            foreach (var b in y.GetComponentsInChildren<Collider>(true))
+                if (a != b) Physics.IgnoreCollision(a, b, true);
+    }
+
     private GameObject CreateRemoteCar(GamePlayerDto state)
     {
         GameObject prefab = Resources.Load<GameObject>("Scooter");
@@ -515,6 +574,13 @@ public sealed class TcpGameplaySync : MonoBehaviour
         GameObject remote = Instantiate(prefab, position, rotation);
         remote.name = "RemoteCar_" + state.userId + "_" + state.username;
 
+        // Xoá icon minimap có sẵn trong prefab (chỉ giữ mũi tên đỏ tự tạo)
+        foreach (Transform t in remote.GetComponentsInChildren<Transform>(true))
+        {
+            if (t != remote.transform && t.name.ToLowerInvariant().Contains("minimap"))
+                Destroy(t.gameObject);
+        }
+
         scooter controller = remote.GetComponent<scooter>();
         if (controller != null)
         {
@@ -531,14 +597,13 @@ public sealed class TcpGameplaySync : MonoBehaviour
             rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
         }
         foreach (var c in remote.GetComponentsInChildren<Collider>(true))
-            c.enabled = !c.isTrigger;   // giữ collider thân xe để va chạm; tắt trigger để không kích checkpoint/nước
-        DamBaoVaChamXeRemote(remote);
+            c.enabled = !c.isTrigger;
+        if (localCar != null) BoVaCham(remote, localCar);
 
-
+        GanIconMinimap(remote);
         remote.AddComponent<RemoteCarController>();
         return remote;
     }
-
     private PlayerReplica GetReplica(int userId, GameObject target, bool isLocal)
     {
         if (!replicas.TryGetValue(userId, out PlayerReplica replica))
@@ -611,6 +676,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
     {
         while (udpChannel.TryDequeuePacket(out byte[] datagram))
         {
+            if (!DungXeTcp) continue;
             if (!DanToPhong.Protocol.UdpStatePacket.TryParse(datagram, out DanToPhong.Protocol.UdpStatePacket packet) ||
                 packet.Type != DanToPhong.Protocol.UdpPacketType.PeerState ||
                 packet.SessionId != udpSessionId)
@@ -719,10 +785,11 @@ public sealed class TcpGameplaySync : MonoBehaviour
 
         string eventType = string.IsNullOrEmpty(response.@event) ? response.gameEvent.type : response.@event;
         dbgEvt++; dbgLastEvt = eventType;
+        Debug.Log($"[GameEvent] type={eventType} user={response.gameEvent.username} cp={response.gameEvent.checkpointIndex} id={response.gameEvent.eventId}");
+
         if (string.Equals(eventType, "GAME_RESULT", StringComparison.OrdinalIgnoreCase))
             RaiseGameFinished(response);
-        else if (string.Equals(eventType, "CHECKPOINT", StringComparison.OrdinalIgnoreCase) &&
-                 IsLocalUser(response.gameEvent.username))
+        else if (string.Equals(eventType, "CHECKPOINT", StringComparison.OrdinalIgnoreCase))
             CheckpointCollected?.Invoke(response.gameEvent.checkpointIndex);
         else if (string.Equals(eventType, "PLAYER_ELIMINATED", StringComparison.OrdinalIgnoreCase))
         {
@@ -773,7 +840,7 @@ public sealed class TcpGameplaySync : MonoBehaviour
 
     private void RaiseGameFinished(Resp response)
     {
-        if (finishEventRaised)
+        if (finishEventRaised || !raceNetworkingStarted)
             return;
         finishEventRaised = true;
         string username = response.gameEvent != null

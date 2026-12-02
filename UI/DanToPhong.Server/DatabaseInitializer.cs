@@ -216,8 +216,25 @@ namespace DanToPhong.Server
                   LockedUntil DATETIME2 NULL,
                   UpdatedAt DATETIME2 NOT NULL
               );
-              IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='IX_LoginRateLimits_UpdatedAt')
-                  CREATE INDEX IX_LoginRateLimits_UpdatedAt ON dbo.LoginRateLimits(UpdatedAt);"
+                            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='IX_LoginRateLimits_UpdatedAt')
+                  CREATE INDEX IX_LoginRateLimits_UpdatedAt ON dbo.LoginRateLimits(UpdatedAt);",
+
+            @"IF COL_LENGTH('dbo.NguoiDung', 'EmailNormalized') IS NULL
+                  ALTER TABLE dbo.NguoiDung ADD EmailNormalized NVARCHAR(100) NULL;",
+            @"WITH x AS (
+      SELECT UserId,
+             ROW_NUMBER() OVER (PARTITION BY LOWER(LTRIM(RTRIM(Email))) ORDER BY UserId) AS rn
+      FROM dbo.NguoiDung
+      WHERE Email IS NOT NULL AND LTRIM(RTRIM(Email)) <> ''
+  )
+  UPDATE n SET EmailNormalized = LOWER(LTRIM(RTRIM(n.Email)))
+  FROM dbo.NguoiDung n
+  JOIN x ON x.UserId = n.UserId
+  WHERE x.rn = 1 AND n.EmailNormalized IS NULL;",
+
+            @"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_NguoiDung_EmailNormalized')
+                  CREATE UNIQUE INDEX UX_NguoiDung_EmailNormalized
+                  ON dbo.NguoiDung(EmailNormalized) WHERE EmailNormalized IS NOT NULL;"
         };
     }
 }

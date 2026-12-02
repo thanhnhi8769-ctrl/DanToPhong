@@ -277,8 +277,19 @@ public class scooter : MonoBehaviour
         return ds.ToArray();
     }
 
-    private void Start()
+    private IEnumerator Start()
     {
+        // Chờ Fusion xác định quyền sở hữu xe này rồi mới quyết định là xe của mình hay xe remote
+        var no = GetComponent<Fusion.NetworkObject>();
+        if (no != null && FindFirstObjectByType<Fusion.NetworkRunner>() != null)
+        {
+            float han = Time.unscaledTime + 2f;
+            while (!no.IsValid && Time.unscaledTime < han)
+                yield return null;
+            if (no.IsValid && !no.HasStateAuthority)
+                remoteControlled = true;
+        }
+
         rb = GetComponent<Rigidbody>();
 
         DonColliderXe();
@@ -599,6 +610,7 @@ public class scooter : MonoBehaviour
     {
         if (!LaXeCuaMinh) return;
 
+        BoQuaXeKhac(collision);
 
         if (LaNuoc(collision.collider) && XeDaXuongNuoc())
         {
@@ -614,6 +626,7 @@ public class scooter : MonoBehaviour
     {
         if (!LaXeCuaMinh) return;
 
+        BoQuaXeKhac(collision);
 
         GhiNhanTuong(collision);
         GhiLogNeuBiChan(collision);

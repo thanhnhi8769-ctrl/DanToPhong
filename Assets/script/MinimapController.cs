@@ -53,6 +53,7 @@ public class MinimapController : MonoBehaviour
     {
         TuDongGanNutZoom();
         TimXeCuaMinh();
+        CauHinhLayerIconMinimap();
     }
 
     // Tự động tìm BtnZoomIn và BtnZoomOut trong Scene và gắn sự kiện bấm bằng code
@@ -224,6 +225,22 @@ public class MinimapController : MonoBehaviour
             minimapCam.orthographicSize = mucZoomHienTai;
         else
             minimapCam.fieldOfView = mucZoomHienTai;
+    }
+    private void CauHinhLayerIconMinimap()
+    {
+        int layer = LayerMask.NameToLayer("Minimap");
+        if (layer < 0)
+        {
+            Debug.LogWarning("[Minimap] Chưa tạo layer 'Minimap' trong Tags and Layers.");
+            return;
+        }
+
+        int bit = 1 << layer;
+        if (minimapCam != null) minimapCam.cullingMask |= bit;      // minimap thấy icon
+
+        Camera main = Camera.main;
+        if (main != null && main != minimapCam)
+            main.cullingMask &= ~bit;                               // camera chính không thấy icon
     }
 
     private void CapNhatNgayNeuCan()

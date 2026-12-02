@@ -3,6 +3,7 @@ using UnityEngine.UI;
 using UnityEngine.EventSystems;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Photon.Voice.Unity;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
@@ -58,6 +59,7 @@ public class MultiplayerAllInOne : MonoBehaviour
     private bool micDangBat = false;
     private string tenMicDangDung = null;
     private AudioSource micAudioSource;
+    private Recorder voiceRecorder;
 
     private readonly Color hudGray = new Color(0.15f, 0.15f, 0.15f, 0.85f);
     private readonly Color micActiveColor = new Color(0.12f, 0.58f, 0.28f, 0.92f);
@@ -116,13 +118,15 @@ public class MultiplayerAllInOne : MonoBehaviour
         micAudioSource.loop = true;
         micAudioSource.playOnAwake = false;
 
+        DamBaoVoiceRecorder();
+
         TaoEventSystem();
         TaoCanvas();
         phongCuoi = LauncherArgs.Room ?? string.Empty;
         CapNhatTrangThaiPhong();
         CapNhatNutMic();
 
-        ThemTinNhanHeThong("Hệ thống Chat & Mic đã sẵn sàng!");
+        ThemTinNhanHeThong("Hệ thống Chat và Mic đã sẵn sàng!");
     }
 
     private void OnEnable()
@@ -256,6 +260,20 @@ public class MultiplayerAllInOne : MonoBehaviour
 #endif
     }
 
+    private void DamBaoVoiceRecorder()
+    {
+        if (voiceRecorder == null)
+            voiceRecorder = FindFirstObjectByType<Recorder>();
+
+        if (voiceRecorder != null)
+        {
+            voiceRecorder.RecordWhenJoined = true;
+            voiceRecorder.RecordingEnabled = true;
+            if (!micDangBat)
+                voiceRecorder.TransmitEnabled = false;
+        }
+    }
+
     private void ToggleMic()
     {
         if (micDangBat)
@@ -265,53 +283,31 @@ public class MultiplayerAllInOne : MonoBehaviour
             return;
         }
 
-        if (Microphone.devices == null || Microphone.devices.Length == 0)
+        if (Microphone.devices.Length == 0)
         {
-            micDangBat = false;
-            CapNhatNutMic();
             ThemTinNhanHeThong("Không tìm thấy thiết bị microphone nào trên máy.");
             return;
         }
 
-        tenMicDangDung = Microphone.devices[0];
-        AudioClip clip = Microphone.Start(tenMicDangDung, true, MIC_CLIP_SECONDS, MIC_SAMPLE_RATE);
-        if (clip == null)
+        DamBaoVoiceRecorder();
+        if (voiceRecorder == null)
         {
-            micDangBat = false;
-            CapNhatNutMic();
-            ThemTinNhanHeThong("Không thể mở microphone.");
+            ThemTinNhanHeThong("Chưa tìm thấy Recorder của Photon Voice trong scene.");
             return;
         }
 
+        voiceRecorder.TransmitEnabled = true;
         micDangBat = true;
-        if (ngheLaiMicTaiMay && micAudioSource != null)
-        {
-            micAudioSource.clip = clip;
-            while (Microphone.GetPosition(tenMicDangDung) <= 0) { }
-            micAudioSource.Play();
-        }
-
         CapNhatNutMic();
-        ThemTinNhanHeThong($"Đã bật MIC ({tenMicDangDung}).");
+        ThemTinNhanHeThong("Đã bật MIC.");
     }
 
     private void TatMic()
     {
-        if (!string.IsNullOrEmpty(tenMicDangDung) && Microphone.IsRecording(tenMicDangDung))
-            Microphone.End(tenMicDangDung);
-
-        tenMicDangDung = null;
+        if (voiceRecorder != null) voiceRecorder.TransmitEnabled = false;
         micDangBat = false;
-
-        if (micAudioSource != null)
-        {
-            micAudioSource.Stop();
-            micAudioSource.clip = null;
-        }
-
         CapNhatNutMic();
     }
-
     private void CapNhatNutMic()
     {
         if (micText != null) micText.text = micDangBat ? TEXT_MIC_ON : TEXT_MIC_OFF;

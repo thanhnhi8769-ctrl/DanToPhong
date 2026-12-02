@@ -65,7 +65,6 @@ public class GameNetworkManager : MonoBehaviour
             obj.AddComponent<GameNetworkManager>();
         }
     }
-
     private static string LayMapDaChon()
     {
         if (!string.IsNullOrWhiteSpace(LauncherArgs.RoomMap))
@@ -231,6 +230,7 @@ public class GameNetworkManager : MonoBehaviour
         }
 
         GameObject xe = GameObject.Find("XE_CUA_TOI");
+
         if (xe == null)
         {
             GameObject prefab = Resources.Load<GameObject>(tenPrefabXeGoc);
@@ -259,7 +259,7 @@ public class GameNetworkManager : MonoBehaviour
                 Vector3 serverPos = new Vector3(player.positionX, player.positionY, player.positionZ);
                 if (serverPos.sqrMagnitude > 0.0001f)
                 {
-                    Vector3 matDat = DatLenMatDuong(serverPos);   // giữ X,Z của server, lấy Y theo mặt đường thật
+                    Vector3 matDat = DatLenMatDuong(serverPos);
                     xe.transform.SetPositionAndRotation(
                         new Vector3(serverPos.x, matDat.y, serverPos.z),
                         Quaternion.Euler(player.rotationX, player.rotationY, player.rotationZ));
@@ -276,11 +276,11 @@ public class GameNetworkManager : MonoBehaviour
         if (!appliedServerTransform)
             NangXeKhoiMatDuong(xe, viTriSpawn.y - doCaoThaXe);
 
-        KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
         scooter controller = xe.GetComponent<scooter>();
+        if (controller != null) controller.ApDungMauXe(indexXe, true);
+        else KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
         if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
         {
-            //if (controller != null) controller.SetNetworkControlled(true);
             TcpGameplaySync sync = GetComponent<TcpGameplaySync>();
             if (sync == null) sync = gameObject.AddComponent<TcpGameplaySync>();
             sync.ConfigureLocalCar(xe, indexXe, Mathf.Clamp(tanSoGui, 15, 20));
@@ -302,7 +302,10 @@ public class GameNetworkManager : MonoBehaviour
     private IEnumerator DamBaoMauXeSauKhiSpawn(GameObject xe, int indexXe)
     {
         yield return new WaitForSeconds(0.2f);
-        if (xe != null) KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
+        if (xe == null) yield break;
+        scooter sc = xe.GetComponent<scooter>();
+        if (sc != null) sc.ApDungMauXe(indexXe, true);
+        else KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
     }
 
     private void NangXeKhoiMatDuong(GameObject xe, float matDuongY)

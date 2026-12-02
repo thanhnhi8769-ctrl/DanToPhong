@@ -132,32 +132,12 @@ public static class PlayerInventory
         PlayerPrefs.SetInt(K(COINS_KEY), nextCoins);
         PlayerPrefs.Save();
 
-        if (LauncherArgs.HasLauncher)
-        {
-            if (ServerClient.Cache != null)
-                ServerClient.Cache.coins = nextCoins;
-
-            if (amount > 0)
-            {
-                if (ServerClient.Ready)
-                {
-                    ServerClient.Fire(new Req
-                    {
-                        command = "ADD_COINS",
-                        price = amount,
-                        requestId = Guid.NewGuid().ToString("N")
-                    });
-                }
-                else
-                {
-                    Debug.LogWarning("[PlayerInventory] ServerClient not ready when adding coins; saved locally to cache/PlayerPrefs.");
-                }
-            }
-        }
+        // Có launcher: server là nguồn duy nhất cộng xu, chỉ cập nhật cache hiển thị.
+        if (LauncherArgs.HasLauncher && ServerClient.Cache != null)
+            ServerClient.Cache.coins = nextCoins;
 
         NotifyChanged();
     }
-
     // ---------- ITEMS ----------
     public static bool IsUnlocked(string category, int index)
     {
