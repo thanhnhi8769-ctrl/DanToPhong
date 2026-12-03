@@ -14,7 +14,7 @@ GameObject:
   - component: {fileID: 7723282990201365898}
   - component: {fileID: 4068523784407265409}
   m_Layer: 0
-  m_Name: VoiceAvatar 1
+  m_Name: VoiceAvatar
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0

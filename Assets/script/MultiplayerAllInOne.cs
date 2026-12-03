@@ -60,6 +60,10 @@ public class MultiplayerAllInOne : MonoBehaviour
     private string tenMicDangDung = null;
     private AudioSource micAudioSource;
     private Recorder voiceRecorder;
+    private VoiceConnection voiceConn;
+    private string voiceStatusCuoi;
+    private float nextVoiceFind;
+    private float nextMicLog;
 
     private readonly Color hudGray = new Color(0.15f, 0.15f, 0.15f, 0.85f);
     private readonly Color micActiveColor = new Color(0.12f, 0.58f, 0.28f, 0.92f);
@@ -72,6 +76,8 @@ public class MultiplayerAllInOne : MonoBehaviour
     private const string TEXT_CHAT = "CHAT";
     private const string TEXT_MIC_ON = "MIC ON";
     private const string TEXT_MIC_OFF = "MIC OFF";
+    private int soNguoiCuoi = -1;
+    private int soNguoiVoice = 0;
 
     private Sprite TaoSpriteBoGoc(int size, int bk)
     {
@@ -119,6 +125,7 @@ public class MultiplayerAllInOne : MonoBehaviour
         micAudioSource.playOnAwake = false;
 
         DamBaoVoiceRecorder();
+        ChuanBiVoice();
 
         TaoEventSystem();
         TaoCanvas();
@@ -168,6 +175,8 @@ public class MultiplayerAllInOne : MonoBehaviour
 
     private void Update()
     {
+        CapNhatVoice();
+
         string phongHienTai = LauncherArgs.Room ?? string.Empty;
         if (!string.Equals(phongCuoi, phongHienTai, System.StringComparison.Ordinal))
         {
@@ -274,6 +283,96 @@ public class MultiplayerAllInOne : MonoBehaviour
         }
     }
 
+    private void ChuanBiVoice()
+    {
+        if (voiceConn == null) voiceConn = FindFirstObjectByType<VoiceConnection>();
+        if (voiceRecorder == null) voiceRecorder = FindFirstObjectByType<Recorder>();
+
+        
+
+        if (voiceRecorder != null)
+        {
+            if (Microphone.devices.Length > 0)
+                voiceRecorder.MicrophoneDevice = new Photon.Voice.DeviceInfo(Microphone.devices[0]);
+            voiceRecorder.RecordingEnabled = true;
+            voiceRecorder.InterestGroup = 0;
+            voiceRecorder.VoiceDetection = false;
+        }
+    }
+
+    private bool recorderDaKhoiDong;
+
+    private void CapNhatVoice()
+    {
+        if ((voiceConn == null || voiceRecorder == null || voiceConn.Client == null) && Time.unscaledTime >= nextVoiceFind)
+        {
+            nextVoiceFind = Time.unscaledTime + 1f;
+            voiceConn = null;
+            voiceRecorder = null;
+            ChuanBiVoice();
+        }
+
+        if (voiceConn == null || voiceRecorder == null || voiceConn.Client == null) return;
+
+        bool vaoPhong = voiceConn.Client.InRoom;
+
+        CapNhatSoNguoi(vaoPhong);
+
+        voiceRecorder.TransmitEnabled = micDangBat && vaoPhong;
+
+        if (!micDangBat)
+        {
+            recorderDaKhoiDong = false;
+            return;
+        }
+
+        if (vaoPhong && !recorderDaKhoiDong)
+        {
+            recorderDaKhoiDong = true;
+            voiceRecorder.RecordingEnabled = false;
+            voiceRecorder.RecordingEnabled = true;
+        }
+
+        string status = vaoPhong
+            ? "Voice đã kết nối (vùng " + voiceConn.Client.CloudRegion + ")"
+            : "Voice chưa vào phòng";
+
+        if (status != voiceStatusCuoi)
+        {
+            voiceStatusCuoi = status;
+            Debug.Log("[Voice] " + status);
+            ThemTinNhanHeThong(status);
+        }
+    }
+
+    private void CapNhatSoNguoi(bool vaoPhong)
+    {
+        if (!vaoPhong)
+        {
+            soNguoiCuoi = -1;
+            if (soNguoiVoice != 0)
+            {
+                soNguoiVoice = 0;
+                CapNhatTrangThaiPhong();
+            }
+            return;
+        }
+
+        int n = voiceConn.Client.CurrentRoom.PlayerCount;
+        if (n == soNguoiCuoi) return;
+
+        if (soNguoiCuoi >= 0)
+        {
+            if (n > soNguoiCuoi)
+                ThemTinNhanHeThong("Có người vào phòng. Hiện có " + n + " người.");
+            else
+                ThemTinNhanHeThong("Có người đã rời phòng. Còn lại " + n + " người.");
+        }
+
+        soNguoiCuoi = n;
+        soNguoiVoice = n;
+        CapNhatTrangThaiPhong();
+    }
     private void ToggleMic()
     {
         if (micDangBat)
@@ -289,17 +388,17 @@ public class MultiplayerAllInOne : MonoBehaviour
             return;
         }
 
-        DamBaoVoiceRecorder();
-        if (voiceRecorder == null)
+        ChuanBiVoice();
+        if (voiceRecorder == null || voiceConn == null)
         {
-            ThemTinNhanHeThong("Chưa tìm thấy Recorder của Photon Voice trong scene.");
+            ThemTinNhanHeThong("Thiếu Recorder hoặc VoiceConnection trong scene.");
             return;
         }
 
-        voiceRecorder.TransmitEnabled = true;
         micDangBat = true;
+        voiceStatusCuoi = null;
         CapNhatNutMic();
-        ThemTinNhanHeThong("Đã bật MIC.");
+        ThemTinNhanHeThong("Đã bật MIC: " + Microphone.devices[0]);
     }
 
     private void TatMic()
@@ -331,7 +430,7 @@ public class MultiplayerAllInOne : MonoBehaviour
         if (roomStatusText == null) return;
 
         string trangThai = !string.IsNullOrWhiteSpace(LauncherArgs.Room)
-            ? "TCP ROOM: " + LauncherArgs.Room
+            ? "TCP ROOM: " + LauncherArgs.Room + (soNguoiVoice > 0 ? "  |  " + soNguoiVoice + " người" : "")
             : "SOLO";
 
         if (trangThai == trangThaiCuoi) return;
@@ -424,7 +523,9 @@ public class MultiplayerAllInOne : MonoBehaviour
         GameObject scrollObj = new GameObject("ChatScroll", typeof(RectTransform), typeof(ScrollRect));
         scrollObj.transform.SetParent(viewport.transform, false);
         Stretch(scrollObj.GetComponent<RectTransform>(), 0, 0, 0, 0);
-
+        Image scrollHit = scrollObj.AddComponent<Image>();
+        scrollHit.color = new Color(0f, 0f, 0f, 0f);
+        scrollHit.raycastTarget = true;
         scrollRect = scrollObj.GetComponent<ScrollRect>();
         scrollRect.horizontal = false;
         scrollRect.vertical = true;
@@ -441,8 +542,13 @@ public class MultiplayerAllInOne : MonoBehaviour
         contentRect.anchoredPosition = Vector2.zero;
         contentRect.sizeDelta = new Vector2(0, 0);
         content.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        VerticalLayoutGroup vlg = content.AddComponent<VerticalLayoutGroup>();
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
 
-        GameObject history = new GameObject("HistoryText", typeof(RectTransform), typeof(Text), typeof(ContentSizeFitter));
+        GameObject history = new GameObject("HistoryText", typeof(RectTransform), typeof(Text));
         history.transform.SetParent(content.transform, false);
         RectTransform historyRect = history.GetComponent<RectTransform>();
         historyRect.anchorMin = new Vector2(0, 1);
@@ -461,7 +567,7 @@ public class MultiplayerAllInOne : MonoBehaviour
         historyText.supportRichText = true;
         historyText.lineSpacing = 1.2f;
         historyText.raycastTarget = false;
-        history.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        
         scrollRect.content = contentRect;
 
         GameObject inputBg = TaoPanelCon("InputBackground", chatPanel.transform, new Vector2(0, 0), new Vector2(1, 0), new Vector2(0.5f, 0), new Vector2(0, 8), new Vector2(-75, 38), hudInput);
@@ -506,6 +612,21 @@ public class MultiplayerAllInOne : MonoBehaviour
         if (msg.Length > 120) msg = msg.Substring(0, 120);
         inputField.text = "";
         FocusOChat();
+
+        if (msg == "/echo")
+        {
+            if (voiceRecorder == null) ChuanBiVoice();
+            if (voiceRecorder != null)
+            {
+                voiceRecorder.DebugEchoMode = !voiceRecorder.DebugEchoMode;
+                ThemTinNhanHeThong("Echo " + (voiceRecorder.DebugEchoMode ? "BẬT" : "TẮT"));
+            }
+            else
+            {
+                ThemTinNhanHeThong("Không tìm thấy Recorder.");
+            }
+            return;
+        }
 
         string room = LauncherArgs.Room;
         if (string.IsNullOrWhiteSpace(room))
