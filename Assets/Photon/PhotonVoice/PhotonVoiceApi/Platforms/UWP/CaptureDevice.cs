@@ -27,6 +27,10 @@ namespace Photon.Voice.UWP
         // Flag indicating if recording to custom sink has started
         private bool recordingStarted = false;
         private bool forwardEvents = false;
+        // set by CleanUpAsync(), checked by StartRecordingAsync() which can be in progress at this time
+        private object stateLock = new object();
+        private bool disposed;
+        private bool starting;
         private ILogger logger;
 
         internal MediaCapture MediaCapture { get { return mediaCapture; } }
@@ -68,6 +72,7 @@ namespace Photon.Voice.UWP
             if (mediaCapture != null)
             {
                 mediaCapture.Failed -= mediaCapture_Failed;
+                mediaCapture.Dispose();
                 mediaCapture = null;
             }
 
@@ -81,6 +86,12 @@ namespace Photon.Voice.UWP
 
         public void InitializeAsync()
         {
+            // outside of try: the cleanup in catch would release the already initialized capture
+            if (mediaCapture != null)
+            {
+                throw new InvalidOperationException("Capture device is already initialized");
+            }
+
             try
             {
                 var settings = new MediaCaptureInitializationSettings();
@@ -96,11 +107,6 @@ namespace Photon.Voice.UWP
                 }
 
                 forwardEvents = true;
-
-                if (mediaCapture != null)
-                {
-                    throw new InvalidOperationException("Capture device is already initialized");
-                }
 
                 mediaCapture = new MediaCapture();
                 mediaCapture.Failed += mediaCapture_Failed;
@@ -144,9 +150,15 @@ namespace Photon.Voice.UWP
         /// </summary>
         public async Task CleanUpAsync()
         {
+            lock (stateLock)
+            {
+                disposed = true;
+                // StartRecordingAsync() calls CleanUpAsync() when completed
+                if (starting) return;
+            }
             try
             {
-                forwardEvents = true;
+                forwardEvents = false;
 
                 if (mediaCapture == null && mediaSink == null) return;
 
@@ -220,6 +232,14 @@ namespace Photon.Voice.UWP
         /// </param>
         public async Task StartRecordingAsync(MediaEncodingProfile encodingProfile, Action<byte[], FrameFlags> encoderCallback)
         {
+            lock (stateLock)
+            {
+                if (disposed)
+                {
+                    throw new ObjectDisposedException("CaptureDevice");
+                }
+                starting = true;
+            }
             try
             {
                 // We cannot start recording twice.
@@ -253,6 +273,20 @@ namespace Photon.Voice.UWP
             {
                 CleanupSink();
                 throw e;
+            }
+            finally
+            {
+                bool cleanUp;
+                lock (stateLock)
+                {
+                    starting = false;
+                    cleanUp = disposed;
+                }
+                // CleanUpAsync() was called while starting and skipped the cleanup
+                if (cleanUp)
+                {
+                    await CleanUpAsync();
+                }
             }
         }
 

@@ -1,61 +1,91 @@
-# Kiến trúc mạng DanToPhong
+# DanToPhong architecture
 
-## Thành phần và ranh giới mạng
+## Implemented system boundary
 
 ```mermaid
 flowchart LR
-    L[WinForms Launcher] <-->|TCP 9000; JSON length-prefix; TLS tùy cấu hình| S[DanToPhong .NET Server]
-    G[Unity Game Client] <-->|TCP 9000; token, hồ sơ, kho, room metadata| S
-    S <-->|SQL/TDS; connection string từ secret store| DB[(SQL Server RDS)]
-    S -->|SMTP TLS 465 hoặc STARTTLS 587| M[SMTP provider]
-    G1[Unity Client 1] <-->|Photon PUN realtime transport| P[Photon Cloud]
-    G2[Unity Client 2] <-->|Photon PUN realtime transport| P
-    G1 --- G2
+    L[WinForms Launcher] <-->|TCP 9000 / TLS| S[DanToPhong .NET Server]
+    G1[Unity Client A] -->|TLS TCP 9000 commands / GAME_STATE fallback| S
+    G1 -->|UDP 9000 HELLO / STATE| S
+    G1 -->|TLS TCP 9000 GAME_STREAM| S
+    S -->|PEER_STATE UDP / GAME_EVENT / GAME_SNAPSHOT TCP| G1
+    G2[Unity Client B] -->|TLS TCP 9000 commands / GAME_STATE fallback| S
+    G2 -->|UDP 9000 HELLO / STATE| S
+    G2 -->|TLS TCP 9000 GAME_STREAM| S
+    S -->|PEER_STATE UDP / GAME_EVENT / GAME_SNAPSHOT TCP| G2
+    S <-->|SQL Server / TDS 1433| DB[(SQL Server or RDS)]
+    S -->|SMTP TLS 465 or STARTTLS 587| M[SMTP provider]
+    G1 -. local physics .-> Solo[Solo mode]
 ```
 
-TCP 9000 là protocol riêng của dự án, dùng request/response JSON để xác thực,
-OTP, hồ sơ, kho, giao dịch và metadata phòng/lời mời. Kênh này **không** mang
-transform realtime của xe.
+**Primary network stack: custom TCP developed by the team. No third-party
+networking library is used.** TCP 9000 carries account/OTP/data operations and
+the current room/gameplay prototype. TLS is enabled by default; the server
+fails closed when its certificate configuration is missing or invalid.
+The Unity solo mode remains local.
 
-Photon PUN là dịch vụ realtime gameplay độc lập. `LobbyManager` dùng
-`PhotonNetwork.ConnectUsingSettings`, `CreateRoom`/`JoinRoom`; xe được tạo bằng
-`PhotonNetwork.Instantiate`. `SmoothNetworkTransform` triển khai
-`IPunObservable`, gửi vị trí, hướng, vận tốc và vận tốc góc; bên nhận nội suy
-snapshot và dự đoán trong khoảng ngắn. Tần suất được cấu hình trong manager
-(mặc định SendRate 20 và SerializationRate 10).
+The room/gameplay path uses the authenticated request/response connection for
+room commands and TCP fallback, UDP for frequent client state and peer relay,
+and a second authenticated TCP connection for ordered `GAME_EVENT` messages
+and server-pushed snapshots at a nominal 20 Hz. Unity buffers/interpolates
+remote states. Client positions are authoritative for pose, while server
+validation and gate checks determine checkpoint/finish events; the server
+resolves elimination/disconnect outcomes, grants the match reward once through
+SQL, and pushes an authoritative `GAME_RESULT`. See
+[protocol.md](protocol.md) for message-level behavior and limitations.
 
-## Luồng khởi chạy
+## Components and trust boundaries
 
-1. Launcher gọi TCP Server để đăng nhập/đăng ký/OTP và lấy token.
-2. Launcher khởi chạy Unity với user, token, endpoint TCP, cờ TLS và mode.
-3. Scene `Boot` xác thực token qua `XACTHUCTOKEN`, tải hồ sơ/kho qua TCP rồi
-   chuyển scene theo mode.
-4. Chế độ nhiều người chơi kết nối Photon và vào/tạo Photon room. Chế độ solo
-   tạo xe local khi không ở Photon room.
-5. `RoomReporter` gửi metadata phòng từ Photon master client tới TCP Server
-   (khi đổi hoặc định kỳ); room registry hỗ trợ danh sách/lời mời, không phải
-   authority cho physics hoặc membership Photon.
+- **WinForms Launcher:** registration, login, OTP and account-facing GUI. It
+  calls the TCP service and starts Unity. The session token is passed to the
+  child process through its environment, not a command-line argument. Endpoint,
+  certificate pin, and game folder are configured in `launcher.json`; JSON
+  values override environment fallbacks. Each command has a 10-second total
+  deadline, including connect/TLS, token reauthentication, and response read.
+- **Unity client:** Solo simulation is local. Multiplayer room/input/state
+  operations use TCP/TLS for control and fallback, and a session-bound UDP
+  channel for realtime state. Client positions drive multiplayer pose; server
+  bounds checks and finish/checkpoint gates still guard rewards and events.
+- **.NET server:** handles protocol sessions asynchronously; authentication,
+  account data, OTP and selected game state are mediated by this service.
+  Client coin changes are rejected; match rewards and `Scooter` purchase prices
+  are server-owned. It caps sessions at 16 per normalized peer IP in addition
+  to the global session limit.
+- **SQL Server/RDS:** stores account and security-sensitive persistent state.
+  The current room/game simulation registry remains process-local memory.
+- **SMTP provider:** used by the server to send OTP messages; credentials and
+  certificate material must be supplied outside the repository.
 
-## Danh tính và trust boundary
+## Flow
 
-Unity đặt `PhotonNetwork.NickName` từ thông tin launcher, sau đó dùng cấu hình
-Photon PUN. Trong code được rà soát không thấy token DanToPhong được dùng làm
-Photon Custom Authentication; vì vậy không xem nickname Photon là bằng chứng
-định danh đã xác thực bởi TCP Server. Cần tích hợp custom authentication/server
-authorization nếu cần chống giả mạo danh tính hoặc gian lận gameplay.
+1. Launcher authenticates over TCP/TLS and receives a session token.
+2. Launcher starts Unity with user/mode/endpoint arguments and the token in
+   the child process environment.
+3. Unity validates the token with the server and loads account data.
+4. Solo mode enters local vehicle gameplay. Multiplayer creates or joins a
+   server-side in-memory room, receives a UDP session ID, and starts with at
+   least two players. Unity handshakes over UDP, sends state after GO, and
+   receives peer state; if HELLO times out, it sends state over TCP instead.
+   Ordered events and snapshots arrive over a separately authenticated TCP
+   stream.
+5. On an in-race disconnect, the server marks the player eliminated, pushes
+   `PLAYER_LEFT`, resolves the remaining racers, and retains the slot only for
+   bounded reconnect/lobby cleanup. `GAME_RESULT` is emitted once the winner's
+   SQL reward is confirmed. Durable match resume is not implemented.
 
-Room registry TCP là RAM-only; phòng không được cập nhật trong 30 giây sẽ bị
-xóa. Photon là nguồn trạng thái phòng gameplay. Kênh realtime và cổng mở cần
-theo cấu hình Photon, không suy ra từ TCP 9000; firewall chỉ mở các đích/port
-Photon thực sự cần theo cấu hình SDK.
+When opening the Unity project directly in the Editor, endpoint/TLS settings
+may be loaded from `Assets/StreamingAssets/launcher.json`; explicit launch
+arguments override that development fallback. The packaged Launcher resolves
+the required `gameDirectory` relative to its own directory and does not guess
+alternate Unity build paths.
 
-## Vận hành an toàn
+## State transport and future direction
 
-- Server bind mọi interface; security group/firewall cần giới hạn nguồn TCP
-  9000 theo IP `/32` phù hợp, không mở `0.0.0.0/0`.
-- Bật TLS đồng thời ở server và Launcher/Unity, xác thực certificate theo đúng
-  DNS host; không dùng tài khoản thật khi server nhận plaintext.
-- DB, SMTP, certificate/password phải nằm ngoài repo trong secret store hoặc
-  môi trường chạy.
-- Có thể xem [protocol.md](protocol.md) để biết framing, command và sequence;
-  xem [security-notes.md](security-notes.md) cho các giới hạn bảo mật.
+The gameplay state path uses UDP with TCP fallback. A separate TCP gameplay
+stream carries ordered events and timestamped snapshots. UDP session IDs are
+allocated with room membership and removed on leave/disconnect. The UDP
+endpoint is bound by HELLO, checked against the TCP peer IP, and rate-limited
+per sender.
+
+For diagrams and flow details, see `docs/diagrams/architecture.drawio`,
+`application-flow.drawio`, `gui-wireframe.drawio`, and `user-stories.drawio`.

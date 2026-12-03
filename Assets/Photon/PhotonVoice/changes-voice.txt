@@ -1,15 +1,42 @@
 Photon Voice 2 Change Log
 
-v2.64 (September 30, 2026)
+v2.65 (November 23, 2026)
    PUN2: 2.56
-   RT/lib: v4.1.8.23
+   RT/lib: v4.1.8.24
+   PhotonVoiceApi: 8774ea4
+   Unity: 2021.3.45f2 or higher
+   UPDATED: Photon3Unity3D.dll to v4.1.8.24
+   FIXED: various minor issues in error handling, logging, thread safety, disposal, cleanup, native interop and edge cases
+Core:
+   CHANGED: Framer calls back for each frame instead of returning an iterator (no allocations on the audio path)
+   CHANGED: malformed events and voice infos are dropped with a log (warning once per voice, then debug) instead of corrupting the stream or throwing
+   FIXED: the audio encode thread does not rethrow after logging an exception (an unhandled exception on a background thread terminates a .NET process)
+   FIXED: float to short conversions (Convert(), ResampleAndConvert()) clamp out of range samples instead of wrapping around to the opposite sign
+   FIXED: VoiceDetector: negative samples are compared with the threshold too
+   FIXED: LoadBalancingTransport2 frame event: frame event header fields were read without the ByteArraySlice offset
+Audio:
+   UPDATED: opus v1.6.1 libraries for Windows, Android, iOS, Linux, OSX, VisionOS, WebGL, WSA (UWP)
+   CHANGED: Opus encoder expected packet loss percentage 30 -> 10
+Unity:
+   FIXED: PermissionsRequester waits for the application focus before a request (required for PICO headsets where a spatial data permission request runs automatically at start)
+   FIXED: AudioClipWrapper uses Time.unscaledTime: the playback no longer follows Time.timeScale
+Windows:
+   CHANGED: x86_64 native libraries are imported for the x86_64 CPU only (were AnyCPU: since Unity 2023.1, the Windows 64-bit target includes ARM64)
+WebGL:
+   RENAMED: libopus.a to libopus_egpv.a. When updating an existing project, delete the old PhotonVoiceLibs/WebGL/libopus.a
+   FIXED: heap pointers above 2GB
+   CHANGED: out of memory is reported with the requested and heap sizes, the data is dropped
+FMOD:
+   FIXED: AudioInEnumerator lists only connected drivers (FMOD also reports unplugged ones)
+   FIXED: AudioOutEvent: Stop() releases the event instance before the sound (leaked an instance per Speaker restart), the event callback delegate is kept alive (crash after GC on Mono)
+
+v2.64 (September 30, 2026)
+   RT/lib: v5.1.20
    PhotonVoiceApi: revision 8385
    Unity: 2021.3.45f2 or higher
-   UPDATED: Photon3Unity3D.dll, Photon Realtime (LoadBalancing), Photon Chat to v4.1.8.23
-   UPDATED: PUN to v2.56
-   NOTE: PhotonAppSettings.cs, AccountService.cs and PhotonEditorUtils.cs moved from PhotonRealtime/Code/Unity to the PhotonUnityNetworking folders (with PUN v2.56). When updating an existing project, delete the old PhotonRealtime/Code/Unity folder
+   UPDATED: PhotonLib, Photon Realtime (LoadBalancing), Photon Chat to v5.1.20
 Core:
-   ADDED: PHOTON_VOICE_R4 symbol is defined if Photon Voice is installed
+   ADDED: PHOTON_VOICE_R5 symbol is defined if Photon Voice is installed
    ADDED: Voice::ILogger::Log(LogLevel level, string msg) overload without formatting support
    FIXED: Log() overload with formatting crashed if a dynamically created string contained formatting characters
    CHANGED: UnityVoiceClient and LoadBalancingTransport use the new Realtime AppIdVideo / AppIdVoiceOrVideo settings handling (ClientAppType.VoiceOrVideo)
@@ -34,6 +61,7 @@ WSA (UWP):
 Lumin:
    REMOVED: Lumin libraries
 Fusion:
+   ADDED: Page for voice in the Fusion Hub
    ADDED: Menu shortcut for setting up voice components on a NetworkObject
    CHANGED: Fusion integration unsafe code is allowed for compatibility with Fusion
    CHANGED: FusionVoiceClient uses the new Realtime AppIdVideo / AppIdVoiceOrVideo settings handling, except with Fusion 1 and Fusion 2.0.1 to 2.0.13 where AppIdVoice is still used
@@ -47,8 +75,7 @@ Nintendo Switch 2:
    FIXED: platform settings in the opus_egpv .meta files
 
 v2.63 (February 23, 2026)
-   PUN2: v2.52
-   RT/lib: v4.1.8.17  (resending improvements)
+   RT/lib: v5.1.10
    PhotonVoiceApi: revision 8254
    Unity: 2021.3.45f2 or higher
 Core:
@@ -65,8 +92,7 @@ Pun:
    MINOR: If PunVoiceClient.UsePunAppSettings is true (default) it will now also copy the PhotonNetwork.ServerPortOverrides to use the same port range. E.g. if PUN uses the alternative UDP port range (2700x), Voice will as well.
 
 v2.62 (November 24, 2025)
-   PUN2: v2.51 (PUN2.51)
-   RT/lib: v4.1.8.16
+   RT/lib: v5.1.8
    PhotonVoiceApi: revision 8085
    Unity: 2019.4.39 or higher
 Unity:
@@ -82,11 +108,10 @@ PS4/PS5:
    FIXED: PlayStationAudioOut now waits 50ms after playing output has ended before setting the value of the IsPlaying property back to false to avoid flickering visual IsPlaying indicators
 
 v2.61 (October 28, 2025)
-   PUN2: v2.51 (PUN2.51)
-   RT/lib: v4.1.8.16
+   RT/lib: v5.1.8
    PhotonVoiceApi: revision 8085
    Unity: 2019.4.39 or higher
-   UPDATED: Photon3Unity3D.dll, Photon Realtime (LoadBalancing), Photon Chat to v4.1.8.16, PUN to v2.51
+   UPDATED: Photon3Unity3D.dll, Photon Realtime (LoadBalancing), Photon Chat to v5.1.8
 Unity: 
    CHANGED: default Recorder frameDuration to Frame40ms for a slightly more conservative interval.
 Android:
@@ -100,6 +125,13 @@ Nintendo Switch:
    ADDED: Opus codec support for Switch 2
    ADDED: libPhotonVoiceAudioInputPlugin.a for the Switch
    UPDATED: the Switch build of opus_egpv.a to the same Nintendo SDK as used for the Switch 2 build
+
+v2.60 (October 24, 2025)
+   RT/lib: v5.0.9
+   PhotonVoiceApi: revision 7933
+   Unity: 2019.4.39 or higher
+Fusion:
+   FIXED: support for breaking change of INetworkRunnerCallbacks in Fusion 2.1
 
 v2.59 (May 13, 2025)
    PUN2: v2.49 (PUN2.49)

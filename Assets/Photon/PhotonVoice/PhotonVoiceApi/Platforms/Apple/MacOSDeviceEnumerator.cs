@@ -64,7 +64,7 @@ namespace Photon.Voice.MacOS
         /// </summary>
         public override void Dispose()
         {
-            if (handle != IntPtr.Zero && Error == null)
+            if (handle != IntPtr.Zero)
             {
                 Photon_Audio_In_DestroyMicEnumerator(handle);
                 handle = IntPtr.Zero;

@@ -135,6 +135,7 @@ namespace Photon.Voice
 
         public WebRTCAudioProcessor(ILogger logger, int frameSize, int samplingRate, int channels, int reverseSamplingRate, int reverseChannels)
         {
+            onReverseFramedAction = onReverseFramed; // created once: passing the method group directly would allocate a delegate per call
             bool ok = false;
             foreach (var s in SupportedSamplingRates)
             {
@@ -261,23 +262,27 @@ namespace Photon.Voice
             if (disposed) return;
             if (!aecInited) return;
             if (proc == IntPtr.Zero) return;
-            foreach (var reverseBufFloat in reverseFramer.Frame(data))
-            {
-                var reverseBuf = reverseBufferFactory.New();
-                AudioUtil.Convert(reverseBufFloat, reverseBuf, reverseBuf.Length);
+            reverseFramer.Frame(data, onReverseFramedAction);
+        }
 
-                lock (reverseStreamQueue)
+        readonly Action<float[]> onReverseFramedAction;
+
+        void onReverseFramed(float[] reverseBufFloat)
+        {
+            var reverseBuf = reverseBufferFactory.New();
+            AudioUtil.Convert(reverseBufFloat, reverseBuf, reverseBuf.Length);
+
+            lock (reverseStreamQueue)
+            {
+                if (reverseStreamQueue.Count < REVERSE_BUFFER_POOL_CAPACITY - 1)
                 {
-                    if (reverseStreamQueue.Count < REVERSE_BUFFER_POOL_CAPACITY - 1)
-                    {
-                        reverseStreamQueue.Enqueue(reverseBuf);
-                        reverseStreamQueueReady.Set();
-                    }
-                    else
-                    {
-                        this.logger.Log(LogLevel.Error, "[PV] WebRTCAudioProcessor Reverse stream queue overflow");
-                        this.reverseBufferFactory.Free(reverseBuf);
-                    }
+                    reverseStreamQueue.Enqueue(reverseBuf);
+                    reverseStreamQueueReady.Set();
+                }
+                else
+                {
+                    this.logger.Log(LogLevel.Error, "[PV] WebRTCAudioProcessor Reverse stream queue overflow");
+                    this.reverseBufferFactory.Free(reverseBuf);
                 }
             }
         }

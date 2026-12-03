@@ -1,7 +1,7 @@
 fileFormatVersion: 2
 guid: 814145524f648a04fa42d1ac5cbfb885
 timeCreated: 1537888035
-licenseType: Store
+licenseType: Free
 MonoImporter:
   serializedVersion: 2
   defaultReferences: []
@@ -10,10 +10,3 @@ MonoImporter:
   userData: 
   assetBundleName: 
   assetBundleVariant: 
-AssetOrigin:
-  serializedVersion: 1
-  productId: 130518
-  packageName: Photon Voice 2
-  packageVersion: 2.64
-  assetPath: Assets/Photon/PhotonVoice/Code/UtilityScripts/Editor/ConnectAndJoinEditor.cs
-  uploadId: 1012102

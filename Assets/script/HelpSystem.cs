@@ -1,9 +1,13 @@
-using Photon.Pun;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
+#endif
 
 public class HelpSystem : MonoBehaviour
 {
@@ -212,19 +216,12 @@ public class HelpSystem : MonoBehaviour
         };
     }
 
-    // Trong scene game: lấy đúng chế độ của GameManager. Scene khác: dựa vào phòng Photon hiện tại.
+    // Trong scene game: lấy chế độ của GameManager; ngoài game dùng room TCP của phiên hiện tại.
     private static bool LaNhieuNguoi()
     {
         GameManager gm = GameManager.Instance;
         if (gm != null) return gm.CheDoNhieuNguoi;
-
-        if (!PhotonNetwork.IsConnected || !PhotonNetwork.InRoom) return false;
-
-        int soNguoi = PhotonNetwork.CurrentRoom.PlayerCount;
-        if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue("SoNguoi", out object v) && v != null)
-            soNguoi = Mathf.Max(soNguoi, System.Convert.ToInt32(v));
-
-        return soNguoi > 1;
+        return !string.IsNullOrWhiteSpace(LauncherArgs.Room);
     }
 
     private static string DungChuoiNoiDung(string[] cacBuoc)
@@ -261,8 +258,6 @@ public class HelpSystem : MonoBehaviour
     private RectTransform nutHelpRect;
 
     private float thoiDiemTao;
-    private bool daTaoNutXemThem = false;
-
     private CursorLockMode lockCu;
     private bool hienCu;
     private bool daLuuChuot = false;
@@ -289,7 +284,10 @@ public class HelpSystem : MonoBehaviour
             FindObjectsSortMode.None))
         {
             if (h != null && h.gameObject.scene == scene)
+            {
+                hienTai = h;
                 return;
+            }
         }
 
         GameObject go = new GameObject("HelpSystem");
@@ -298,12 +296,22 @@ public class HelpSystem : MonoBehaviour
         go.AddComponent<HelpSystem>().XayDung(scene.name, nd);
     }
 
+    private static bool NhanPhimF1()
+    {
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        return Keyboard.current != null && Keyboard.current.f1Key.wasPressedThisFrame;
+#elif ENABLE_INPUT_SYSTEM
+        bool newInput = Keyboard.current != null && Keyboard.current.f1Key.wasPressedThisFrame;
+        return newInput || Input.GetKeyDown(KeyCode.F1);
+#else
+        return Input.GetKeyDown(KeyCode.F1);
+#endif
+    }
+
     private void Update()
     {
-#if ENABLE_LEGACY_INPUT_MANAGER
-        if (Input.GetKeyDown(KeyCode.F1))
+        if (NhanPhimF1())
             Chuyen();
-#endif
     }
 
     private void OnDisable()
@@ -610,6 +618,9 @@ public class HelpSystem : MonoBehaviour
         Giang(dongChu.rectTransform, 0f, 0f, 0f, 0f);
 
         panel.SetActive(false);
+
+        if (nd.laGame)
+            TaoNutXemThemTutorial();
     }
 
     private void TaoNutXemThemTutorial()
@@ -628,6 +639,7 @@ public class HelpSystem : MonoBehaviour
         }
 
         if (tutorial == null) return;
+        if (tutorial.Find("NutXemThemHelp") != null) return;
 
         // Tìm nút START RACE (cùng cách chấm điểm như GameManager)
         RectTransform nutStart = null;
@@ -725,13 +737,26 @@ public class HelpSystem : MonoBehaviour
         if (FindFirstObjectByType<EventSystem>() != null)
             return;
 
-#if ENABLE_LEGACY_INPUT_MANAGER
+#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        GameObject es = new GameObject(
+            "EventSystem",
+            typeof(EventSystem),
+            typeof(InputSystemUIInputModule)
+        );
+        DontDestroyOnLoad(es);
+#elif ENABLE_INPUT_SYSTEM
+        GameObject es = new GameObject(
+            "EventSystem",
+            typeof(EventSystem),
+            typeof(InputSystemUIInputModule)
+        );
+        DontDestroyOnLoad(es);
+#else
         GameObject es = new GameObject(
             "EventSystem",
             typeof(EventSystem),
             typeof(StandaloneInputModule)
         );
-
         DontDestroyOnLoad(es);
 #endif
     }

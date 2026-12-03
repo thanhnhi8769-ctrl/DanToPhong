@@ -62,6 +62,17 @@ namespace Photon.Voice.FMOD
                     logger.Log(LogLevel.Error, LOG_PREFIX + Error);
                     return;
                 }
+                if (this.channels <= 0)
+                {
+                    Error = "driver reports " + this.channels + " channels";
+                    logger.Log(LogLevel.Error, LOG_PREFIX + Error);
+                    return;
+                }
+                if (this.channels > 2) // the encoder supports mono and stereo only
+                {
+                    logger.Log(LogLevel.Warning, LOG_PREFIX + "driver reports " + this.channels + " channels, recording 2 channels");
+                    this.channels = 2;
+                }
 
                 FMODLib.CREATESOUNDEXINFO exinfo = new FMODLib.CREATESOUNDEXINFO();
                 exinfo.cbsize = Marshal.SizeOf(exinfo);
@@ -122,7 +133,7 @@ namespace Photon.Voice.FMOD
 
         private uint micPrevPos;
         private int micLoopCnt;
-        private uint readAbsPos; // pos in sample (sample size in bytes = sizeofT * channels)
+        private long readAbsPos; // pos in sample (sample size in bytes = sizeofT * channels)
 
         public bool Read(T[] readBuf)
         {
@@ -146,7 +157,7 @@ namespace Photon.Voice.FMOD
             }
             micPrevPos = micPos;
 
-            var micAbsPos = micLoopCnt * bufLengthSamples + micPos;
+            var micAbsPos = (long)micLoopCnt * bufLengthSamples + micPos;
 
             var nextReadPos = this.readAbsPos + readBuf.Length / channels;
             if (nextReadPos < micAbsPos)
@@ -188,7 +199,7 @@ namespace Photon.Voice.FMOD
                     return false;
                 }
 
-                this.readAbsPos = (uint)nextReadPos;
+                this.readAbsPos = nextReadPos;
                 return true;
             }
             else

@@ -2,6 +2,8 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DanToPhong.Protocol;
@@ -47,6 +49,7 @@ namespace DanToPhong.Server
             string password = req.Password ?? string.Empty;
             string fullName = (req.FullName ?? string.Empty).Trim();
             string? email = string.IsNullOrWhiteSpace(req.Email) ? null : req.Email.Trim();
+            string? emailNorm = email?.ToLowerInvariant();
             DateTime? birthday = req.Birthday?.Date;
             string? gender = string.IsNullOrWhiteSpace(req.Gender) ? null : req.Gender.Trim();
             string? avatarPath = string.IsNullOrWhiteSpace(req.AvatarPath) ? null : req.AvatarPath.Trim();
@@ -62,15 +65,22 @@ namespace DanToPhong.Server
                 if (count > 0)
                     return (false, ErrorCodes.UserExists, "Tên đăng nhập đã tồn tại.", null);
             }
-
+            if (emailNorm != null)
+            {
+                await using var emailCmd = new SqlCommand(
+                    "SELECT COUNT(1) FROM dbo.NguoiDung WHERE EmailNormalized = @EmailNorm;", conn);
+                emailCmd.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = emailNorm;
+                if (Convert.ToInt32(await emailCmd.ExecuteScalarAsync(token).ConfigureAwait(false)) > 0)
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
+            }
             // Dùng ID client gợi ý nếu đúng 6 chữ số và chưa ai dùng, không thì cấp số mới
             racerId = await CapRacerIdAsync(conn, racerId, token).ConfigureAwait(false);
 
             var (hash, salt) = MatKhau.BamMatKhau(password);
 
             const string insertSql = @"
-                INSERT INTO dbo.NguoiDung (RacerId, Username, PasswordHash, PasswordSalt, FullName, Email, Birthday, Gender, AvatarPath, Coins)
-                VALUES (@RacerId, @Username, @PasswordHash, @PasswordSalt, @FullName, @Email, @Birthday, @Gender, @AvatarPath, @Coins);";
+    INSERT INTO dbo.NguoiDung (RacerId, Username, PasswordHash, PasswordSalt, FullName, Email, EmailNormalized, Birthday, Gender, AvatarPath, Coins)
+    VALUES (@RacerId, @Username, @PasswordHash, @PasswordSalt, @FullName, @Email, @EmailNorm, @Birthday, @Gender, @AvatarPath, @Coins);";
 
             try
             {
@@ -81,6 +91,7 @@ namespace DanToPhong.Server
                 insertCmd.Parameters.Add("@PasswordSalt", SqlDbType.NVarChar, 64).Value = salt;
                 insertCmd.Parameters.Add("@FullName", SqlDbType.NVarChar, 100).Value = fullName;
                 insertCmd.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = (object?)email ?? DBNull.Value;
+                insertCmd.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = (object?)emailNorm ?? DBNull.Value;
                 insertCmd.Parameters.Add("@Birthday", SqlDbType.Date).Value = (object?)birthday ?? DBNull.Value;
                 insertCmd.Parameters.Add("@Gender", SqlDbType.NVarChar, 20).Value = (object?)gender ?? DBNull.Value;
                 insertCmd.Parameters.Add("@AvatarPath", SqlDbType.NVarChar, 260).Value = (object?)avatarPath ?? DBNull.Value;
@@ -93,6 +104,8 @@ namespace DanToPhong.Server
             {
                 if (ex.Message.Contains("RacerId", StringComparison.OrdinalIgnoreCase))
                     return (false, ErrorCodes.ServerError, "Không cấp được ID, vui lòng bấm Register lại.", null);
+                if (ex.Message.Contains("EmailNormalized", StringComparison.OrdinalIgnoreCase))
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
 
                 return (false, ErrorCodes.UserExists, "Tên đăng nhập đã tồn tại.", null);
             }
@@ -302,6 +315,40 @@ namespace DanToPhong.Server
             return (false, ErrorCodes.InsufficientCoins, "Số xu hiện tại không đủ.", user);
         }
 
+        internal async Task<int> AwardRaceWinnerAsync(Guid matchId, int userId, int coins, CancellationToken token)
+        {
+            if (coins < 0)
+                throw new ArgumentOutOfRangeException(nameof(coins));
+
+            await using var conn = new SqlConnection(_connectionString);
+            await conn.OpenAsync(token).ConfigureAwait(false);
+            await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(
+                IsolationLevel.Serializable, token).ConfigureAwait(false);
+
+            await using var cmd = new SqlCommand(@"
+                IF NOT EXISTS (
+                    SELECT 1 FROM dbo.GameMatchRewards WITH (UPDLOCK, HOLDLOCK)
+                    WHERE MatchId=@MatchId AND UserId=@UserId
+                )
+                BEGIN
+                    INSERT dbo.GameMatchRewards (MatchId, UserId, CoinsAwarded)
+                    VALUES (@MatchId, @UserId, @Coins);
+                    UPDATE dbo.NguoiDung SET Coins=Coins+@Coins WHERE UserId=@UserId;
+                    IF @@ROWCOUNT = 0
+                        THROW 51001, 'Race winner account was not found.', 1;
+                END;
+                SELECT Coins FROM dbo.NguoiDung WHERE UserId=@UserId;", conn, tx);
+            cmd.Parameters.Add("@MatchId", SqlDbType.UniqueIdentifier).Value = matchId;
+            cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+            cmd.Parameters.Add("@Coins", SqlDbType.Int).Value = coins;
+            object? balance = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
+            await tx.CommitAsync(token).ConfigureAwait(false);
+            if (balance == null || balance == DBNull.Value)
+                throw new InvalidOperationException("The race winner account balance could not be loaded.");
+            XoaCacheKho(userId);
+            return Convert.ToInt32(balance);
+        }
+
         internal async Task<ResponsePacket> CongTruXuTrongGiaoDichAsync(
             SqlConnection conn, SqlTransaction tx, int userId, int delta, CancellationToken token)
         {
@@ -428,24 +475,31 @@ namespace DanToPhong.Server
             await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(token).ConfigureAwait(false);
 
             const string verifySql = @"
-                SELECT UserId
+                SELECT UserId, PasswordHash, PasswordSalt
                 FROM dbo.NguoiDung
                 WHERE Username = @Username
                   AND Email IS NOT NULL
                   AND LOWER(LTRIM(RTRIM(Email))) = LOWER(@Email);";
 
             int userId;
+            string passwordHash;
+            string passwordSalt;
             await using (var verifyCmd = new SqlCommand(verifySql, conn, tx))
             {
                 verifyCmd.Parameters.Add("@Username", SqlDbType.NVarChar, 20).Value = cleanUser;
                 verifyCmd.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = cleanEmail;
 
-                object? result = await verifyCmd.ExecuteScalarAsync(token).ConfigureAwait(false);
-                if (result == null || result == DBNull.Value)
+                await using var reader = await verifyCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                if (!await reader.ReadAsync(token).ConfigureAwait(false))
                     return (false, ErrorCodes.AuthFailed, "Username or registered email does not match.");
 
-                userId = Convert.ToInt32(result);
+                userId = reader.GetInt32(0);
+                passwordHash = reader.GetString(1);
+                passwordSalt = reader.GetString(2);
             }
+
+            if (MatKhau.KiemTraMatKhau(newPassword, passwordHash, passwordSalt))
+                return (false, ErrorCodes.InvalidInput, "New password must be different from your current password.");
 
             var (hash, salt) = MatKhau.BamMatKhau(newPassword);
 
@@ -474,6 +528,112 @@ namespace DanToPhong.Server
             await tx.CommitAsync(token).ConfigureAwait(false);
 
             return (true, ErrorCodes.Ok, "Password updated successfully.");
+        }
+
+        public async Task<(bool Success, string Code, string Message, UserInfoDto? User)> CapNhatCaiDatAsync(
+            int userId,
+            string currentPassword,
+            string? newPassword,
+            string? email,
+            string? replacementToken,
+            DateTime? replacementTokenExpiresAt,
+            CancellationToken token)
+        {
+            await using var conn = new SqlConnection(_connectionString);
+            await conn.OpenAsync(token).ConfigureAwait(false);
+            await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(
+                IsolationLevel.Serializable, token).ConfigureAwait(false);
+
+            string? passwordHash = null;
+            string? passwordSalt = null;
+            await using (var read = new SqlCommand(@"
+                SELECT PasswordHash, PasswordSalt
+                FROM dbo.NguoiDung WITH (UPDLOCK, HOLDLOCK)
+                WHERE UserId=@UserId;", conn, tx))
+            {
+                read.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+                await using var reader = await read.ExecuteReaderAsync(token).ConfigureAwait(false);
+                if (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    passwordHash = reader.GetString(0);
+                    passwordSalt = reader.GetString(1);
+                }
+            }
+
+            if (passwordHash == null || passwordSalt == null ||
+                !MatKhau.KiemTraMatKhau(currentPassword, passwordHash, passwordSalt))
+                return (false, ErrorCodes.AuthFailed, "Current password is incorrect.", null);
+
+            if (newPassword != null && MatKhau.KiemTraMatKhau(newPassword, passwordHash, passwordSalt))
+                return (false, ErrorCodes.InvalidInput, "New password must be different from the current password.", null);
+            string? emailNorm = string.IsNullOrWhiteSpace(email) ? null : email.Trim().ToLowerInvariant();
+            if (emailNorm != null)
+            {
+                await using var dup = new SqlCommand(@"
+        SELECT COUNT(1) FROM dbo.NguoiDung
+        WHERE EmailNormalized=@EmailNorm AND UserId<>@UserId;", conn, tx);
+                dup.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = emailNorm;
+                dup.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+                if (Convert.ToInt32(await dup.ExecuteScalarAsync(token).ConfigureAwait(false)) > 0)
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
+            }
+
+            string? newHash = null;
+            string? newSalt = null;
+            if (newPassword != null)
+                (newHash, newSalt) = MatKhau.BamMatKhau(newPassword);
+
+            await using (var update = new SqlCommand(@"
+                UPDATE dbo.NguoiDung
+                SET Email=CASE WHEN @UpdateEmail=1 THEN @Email ELSE Email END,
+EmailNormalized=CASE WHEN @UpdateEmail=1 THEN @EmailNorm ELSE EmailNormalized END,
+                    PasswordHash=CASE WHEN @UpdatePassword=1 THEN @PasswordHash ELSE PasswordHash END,
+                    PasswordSalt=CASE WHEN @UpdatePassword=1 THEN @PasswordSalt ELSE PasswordSalt END
+                WHERE UserId=@UserId;", conn, tx))
+            {
+                update.Parameters.Add("@UpdateEmail", SqlDbType.Bit).Value = !string.IsNullOrWhiteSpace(email);
+                update.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = (object?)email?.Trim() ?? DBNull.Value;
+                update.Parameters.Add("@EmailNorm", SqlDbType.NVarChar, 100).Value = (object?)emailNorm ?? DBNull.Value;
+                update.Parameters.Add("@UpdatePassword", SqlDbType.Bit).Value = newPassword != null;
+                update.Parameters.Add("@PasswordHash", SqlDbType.NVarChar, 128).Value = (object?)newHash ?? DBNull.Value;
+                update.Parameters.Add("@PasswordSalt", SqlDbType.NVarChar, 64).Value = (object?)newSalt ?? DBNull.Value;
+                update.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+                int updated;
+                try
+                {
+                    updated = await update.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+                catch (SqlException ex) when (ex.Number is 2627 or 2601)
+                {
+                    return (false, ErrorCodes.InvalidInput, "Email này đã được dùng cho một tài khoản khác.", null);
+                }
+                if (updated != 1)
+                    return (false, ErrorCodes.AuthFailed, "Account was not found.", null);
+            }
+
+            if (replacementToken != null && replacementTokenExpiresAt.HasValue)
+            {
+                string tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(replacementToken)));
+                await using var revoke = new SqlCommand(@"
+                    UPDATE dbo.AuthTokens SET RevokedAt=SYSUTCDATETIME()
+                    WHERE UserId=@UserId AND RevokedAt IS NULL;", conn, tx);
+                revoke.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+                await revoke.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                await using var saveToken = new SqlCommand(@"
+                    INSERT dbo.AuthTokens(TokenHash, UserId, Username, ExpiresAt, RevokedAt)
+                    SELECT @TokenHash, UserId, Username, @ExpiresAt, NULL
+                    FROM dbo.NguoiDung WHERE UserId=@UserId;", conn, tx);
+                saveToken.Parameters.Add("@TokenHash", SqlDbType.Char, 64).Value = tokenHash;
+                saveToken.Parameters.Add("@ExpiresAt", SqlDbType.DateTime2).Value = replacementTokenExpiresAt.Value;
+                saveToken.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+                if (await saveToken.ExecuteNonQueryAsync(token).ConfigureAwait(false) != 1)
+                    return (false, ErrorCodes.AuthFailed, "Account was not found.", null);
+            }
+
+            await tx.CommitAsync(token).ConfigureAwait(false);
+            UserInfoDto? user = await LayThongTinTheoIdAsync(userId, token).ConfigureAwait(false);
+            return (true, ErrorCodes.Ok, "Account settings updated successfully.", user);
         }
 
         // =====================================================================
@@ -623,6 +783,21 @@ namespace DanToPhong.Server
             return o == null || o == DBNull.Value ? null : (byte[])o;
         }
 
+        public async Task<bool> KiemTraMatKhauHienTaiAsync(int userId, string currentPassword, CancellationToken t = default)
+        {
+            await using var conn = new SqlConnection(_connectionString);
+            await conn.OpenAsync(t).ConfigureAwait(false);
+
+            await using var cmd = new SqlCommand(
+                "SELECT PasswordHash, PasswordSalt FROM dbo.NguoiDung WHERE UserId=@u;", conn);
+            cmd.Parameters.Add("@u", SqlDbType.Int).Value = userId;
+            await using var reader = await cmd.ExecuteReaderAsync(t).ConfigureAwait(false);
+            if (!await reader.ReadAsync(t).ConfigureAwait(false))
+                return false;
+
+            return MatKhau.KiemTraMatKhau(currentPassword, reader.GetString(0), reader.GetString(1));
+        }
+
         // =====================================================================
         // ĐÁNH GIÁ + BẢNG XẾP HẠNG
         // =====================================================================
@@ -653,7 +828,7 @@ namespace DanToPhong.Server
 
             await using var cmd = new SqlCommand(@"
                 SELECT Stars, COUNT(*) FROM dbo.DanhGia GROUP BY Stars;
-                SELECT Stars FROM dbo.DanhGia WHERE UserId=@u;", conn);
+                SELECT Stars, Comment FROM dbo.DanhGia WHERE UserId=@u;", conn);
             cmd.Parameters.Add("@u", SqlDbType.Int).Value = userId;
 
             await using var r = await cmd.ExecuteReaderAsync(t).ConfigureAwait(false);
@@ -667,6 +842,7 @@ namespace DanToPhong.Server
             {
                 sum.HasReviewed = true;
                 sum.MyStars = Convert.ToInt32(r.GetValue(0));
+                sum.MyComment = r.IsDBNull(1) ? null : r.GetString(1);
             }
             return sum;
         }

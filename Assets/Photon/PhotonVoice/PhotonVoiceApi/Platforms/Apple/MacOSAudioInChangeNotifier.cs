@@ -21,10 +21,12 @@ namespace Photon.Voice.MacOS
         IntPtr handle;
         int instanceID;
         Action callback;
+        ILogger logger;
 
         public AudioInChangeNotifier(Action callback, ILogger logger)
         {
             this.callback = callback;
+            this.logger = logger;
             //nativeCallback(8888);
             var handle = Photon_Audio_In_CreateChangeNotifier(instanceCnt, nativeCallback);
             lock (instancePerHandle)
@@ -50,7 +52,14 @@ namespace Photon.Voice.MacOS
             }
             if (ok)
             {
-                instance.callback();
+                try
+                {
+                    instance.callback();
+                }
+                catch (Exception e)
+                {
+                    instance.logger.Log(LogLevel.Error, "[PV] AudioInChangeNotifier: exception in callback: " + e);
+                }
             }
         }
 

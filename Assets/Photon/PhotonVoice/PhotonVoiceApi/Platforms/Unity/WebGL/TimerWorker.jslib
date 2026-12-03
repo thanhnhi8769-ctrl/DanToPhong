@@ -32,14 +32,17 @@ var LibraryTimerWorker = {
         const handle = Module.PhotonVoice_TimerWorker_Global.HandleCnt++;
         worker.onmessage = () => { {{{ makeDynCall('vi', 'callback') }}}(handle); }
         worker.postMessage(interval);
-        Module.PhotonVoice_TimerWorker_Global.Handles[handle] = worker;
+        Module.PhotonVoice_TimerWorker_Global.Handles.set(handle, worker);
         return handle;
     },
     
     Photon_JS_TimerWorker_Stop: function(handle) {
         console.log("[Photon] Photon_JS_TimerWorker_Stop", handle);
-        Module.PhotonVoice_TimerWorker_Global.Handles[handle].terminate();
-        Module.PhotonVoice_TimerWorker_Global.Handles.delete(handle);
+        const worker = Module.PhotonVoice_TimerWorker_Global.Handles.get(handle);
+        if (worker) {
+            worker.terminate();
+            Module.PhotonVoice_TimerWorker_Global.Handles.delete(handle);
+        }
         return 0
     }
 };

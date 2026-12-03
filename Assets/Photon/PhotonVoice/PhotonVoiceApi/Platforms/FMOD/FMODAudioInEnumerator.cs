@@ -18,11 +18,16 @@ namespace Photon.Voice.FMOD
 
         public override void Refresh()
         {
+            Error = null;
             FMODLib.RESULT res = coreSystem.getRecordNumDrivers(out int numDriv, out int numCon);
             if (res != FMODLib.RESULT.OK)
             {
                 Error = "failed to getRecordNumDrivers: " + res;
                 logger.Log(LogLevel.Error, LOG_PREFIX + Error);
+                if (OnReady != null)
+                {
+                    OnReady();
+                }
                 return;
             }
 
@@ -34,9 +39,12 @@ namespace Photon.Voice.FMOD
                 {
                     Error = "failed to getRecordDriverInfo: " + res;
                     logger.Log(LogLevel.Error, LOG_PREFIX + Error);
-                    return;
+                    break;
                 }
-                devices.Add(new DeviceInfo(id, name));
+                if ((state & FMODLib.DRIVER_STATE.CONNECTED) != 0) // the list may contain unplugged devices
+                {
+                    devices.Add(new DeviceInfo(id, name));
+                }
             }
 
             if (OnReady != null)

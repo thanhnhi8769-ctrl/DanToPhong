@@ -44,12 +44,15 @@ namespace Photon.Voice.Unity
 
         public void Dispose()
         {
-            UnityMicrophone.End(this.device);
+            if (this.mic != null) // started by this wrapper (End() throws on WebGL)
+            {
+                UnityMicrophone.End(this.device);
+            }
         }
 
         private int micPrevPos;
         private int micLoopCnt;
-        private int readAbsPos;
+        private long readAbsPos;
 
         public bool Read(float[] buffer)
         {
@@ -65,7 +68,7 @@ namespace Photon.Voice.Unity
             }
             micPrevPos = micPos;
 
-            var micAbsPos = micLoopCnt * this.mic.samples + micPos;
+            var micAbsPos = (long)micLoopCnt * this.mic.samples + micPos;
 
             if (mic.channels == 0)
             {
@@ -78,7 +81,7 @@ namespace Photon.Voice.Unity
             var nextReadPos = this.readAbsPos + bufferSamplesCount;
             if (nextReadPos < micAbsPos)
             {
-                this.mic.GetData(buffer, this.readAbsPos % this.mic.samples);
+                this.mic.GetData(buffer, (int)(this.readAbsPos % this.mic.samples));
                 this.readAbsPos = nextReadPos;
                 return true;
             }

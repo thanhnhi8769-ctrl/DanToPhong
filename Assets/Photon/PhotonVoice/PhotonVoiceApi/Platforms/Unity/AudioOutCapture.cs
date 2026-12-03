@@ -9,10 +9,7 @@ namespace Photon.Voice.Unity
 
         void OnAudioFilterRead(float[] frame, int channels)
         {
-            if (OnAudioFrame != null)
-            {
-                OnAudioFrame(frame, channels);
-            }
+            OnAudioFrame?.Invoke(frame, channels); // single read: the event may be unsubscribed on the main thread
         }
     }
 }

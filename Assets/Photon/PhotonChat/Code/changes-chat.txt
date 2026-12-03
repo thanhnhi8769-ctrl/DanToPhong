@@ -3,114 +3,113 @@ Photon Chat C# Client - Changelog
 www.photonengine.com  -  Join our Discord Server: https://dashboard.photonengine.com/account/profile
 
 
-Version 4.1.8.23 (10. September 2026)
+Version 5.1.20 (16. September 2026)
     No notable changes.
 
-Version 4.1.8.22 (04. September 2026)
+Version 5.1.19 (04. September 2026)
     No notable changes.
 
-Version 4.1.8.21 (01. July 2026)
+Version 5.1.18 (12. August 2026)
     No notable changes.
 
-Version 4.1.8.20 (04. June 2026)
+Version 5.1.17 (21. July 2026)
     No notable changes.
 
-Version 4.1.8.19 (01. June 2026)
-    Fixed: Initialization of static value in ChannelCreationOptions for Unity (if run without Domain Reload).
+Version 5.1.16 (30. June 2026)
 
-Version 4.1.8.18 (30. March 2026 - rev8338)
-    Changed: ChatPeer.ConfigUnitySockets() and LoadBalancingPeer.ConfigUnitySockets() to use the native socket implementation if available (SocketNativeSource).
+Version 5.1.15 (18. June 2026)
+    Updated: Static value initialization for Unity using RuntimeInitializeOnLoadMethod for ChannelCreationOptions.
 
-Version 4.1.8.17 (10. November 2025 - rev8151)
+Version 5.1.14 (29. May 2026 - sha 81dc467)
+    No notable changes.
+    Note: Skipping release of v5.1.13 which was used in preview builds.
+
+Version 5.1.12 (01. April 2026 - rev8344)
     No notable changes.
 
-Version 4.1.8.16 (31. July 2025 - rev8016)
+Version 5.1.11 (30. March 2026 - rev8336)
+    Fixed: Lookup for SocketNativeSource used the old namespace in ConfigUnitySockets() (RealtimeClient and ChatClient).
+    No notable changes (in API).
+
+Version 5.1.10 (24. February 2026 - rev8290)
+    Updated: Compile defines used for Switch 2.
+
+Version 5.1.9 (10. November 2025 - rev8156)
+    Added: ChatAppSettings constructor, which duplicates ChatAppSettings and CopyTo method to implement the duplication / copying.
+    Changed: ChatClient to use an instance of ChatAppSettings for AppId, AppVersion, FixedRegion, ProtocolFallback, Proxy Server. These are now organized internally in the same way as externally (via said ChatAppSettings).
+    Moved: ParameterCode from ChatPeer file to ChatParameterCode as partial of it. Keeps the organisation of codes (some from Realtime) but assembles them in a class.
+    Changed: ChatClient to use LogLevelClient, which can be a different log level than the peer log level.
+    Added: AppSettings.ClientLogging as log level for the ChatClient.
+    Changed: LogLevelPeer will also update this.AppSettings.NetworkLogging to store the new level.
+
+Version 5.1.8 (25. August 2025 - rev8056)
+    Updated: Chat demo for Unity.
+
+Version 5.1.7 (31. July 2025 - rev8015)
     No notable changes.
 
-Version 4.1.8.15 (08. May 2025 - rev7931)
+Version 5.1.6 (01. July 2025 - rev7991)
+    Removed: ChatPeer implementation for simplicity. The ChatClient now has a few additional lines of code and the ChatPeer will be removed.
+    Added: ChatClient.CurrentServerAddress to access the current server's address.
+    Changed: ConnectUsingSettings() has an overload which sets the AuthValues when this overload is used.
+    Changed: Connect(...) is now obsolete. Use ConnectUsingSettings() instead. It wraps up the settings much more nicely.
+    Added: ConnectIntern() to setup the client and to connect from some places in the ChatClient.
+
+Version 5.1.5 (24. April 2025 - rev7920)
     No notable changes.
 
-Version 4.1.8.14 (11. March 2025 - rev7866)
+Version 5.1.4 (10. April 2025 - rev7900)
     No notable changes.
 
-Version 4.1.8.13 (09. January 2025 - rev7815)
+Version 5.1.3 (06. March 2025 - rev7864)
     No notable changes.
 
-Version 4.1.8.12 (16. December 2024 - rev7801)
+Version 5.1.1 (22. Oktober 2024 - rev7739)
+    Removed: Unity special cases of using SocketUdpAsync / SocketTcpAsync for .Net 4.x for Mono specifically. Recent Unity versions (2019 tested) no longer run into issues with receiving data in blocking mode.
+
+Version 5.1.0 (01. Oktober 2024 - rev7714)
+    Removed: Usage of NETFX_CORE define.
+
+Version 5.0.11 (28. August 2024 - rev7655)
+    Fixed: WebGL support in ChatPeer to find class Photon.Client.SocketWebTcp (with changed v5 namespace).
+    Added: Null check before disposing the stateTimer (which calls SendOutgoingInBackground).
+    Changed: For WebGL builds, ChatClient.Connect() will set UseBackgroundWorkerForSending = false (as there is no Timer functionality). Service() will send messages and keep the connection up.
+    Changed: ChatClient.Disconnect set the DisconnectedCause if it was "None" so far.
+    Fixed: The ChatClient.DisconnectedCause will be set correctly in case of timeouts. There is still a log about "Got an unexpected Disconnect" but your app logic can now check the cause for this properly.
+
+Version 5.0.10 (10 July 2024 - rev7627)
     No notable changes.
 
-Version 4.1.8.11 (17. October 2024 - rev7735)
+Version 5.0.9 (26. June 2024 - rev7603)
     No notable changes.
 
-Version 4.1.8.10 (14. October 2024 - rev7732)
+Version 5.0.8 (27. May 2024 - rev7575)
     No notable changes.
 
-Version 4.1.8.9 (02. September 2024 - rev7660)
+Version 5.0.7 (16. May 2024 - rev7565)
     No notable changes.
 
-Version 4.1.8.8 (02. August 2024 - rev7638)
+Version 5.0.6 (02. May 2024 - rev7543)
     No notable changes.
 
-Version 4.1.8.7 (05. July 2024 - rev7622)
+Version 5.0.5 (29. April 2024 - rev7531)
     No notable changes.
 
-Version 4.1.8.6 (25. May 2024 - rev7571)
-    No notable changes. The Realtime API has fixes for non-Unity projects.
-
-Version 4.1.8.5 (13. May 2024 - rev7556)
-    No notable changes (except in library).
-
-Version 4.1.8.4 (26. April 2024 - rev7530)
-    No notable changes (except in library).
-
-Version 4.1.8.3 (24. April 2024 - rev7519)
+Version 5.0.4 (19. April 2024 - rev7511)
     No notable changes.
 
-Version 4.1.8.2 (25. March 2024 - rev7471)
+Version 5.0.3 (25. March 2024 - rev7477)
     No notable changes.
 
-Version 4.1.8.1 (12. March 2024 - rev7444)
+Version 5.0.2 (01. February 2024 - rev7373)
     No notable changes.
 
-Version 4.1.8.0 (31. January 2024 - rev7364)
+Version 5.0.1 (07. December 2023 - rev7261)
     No notable changes.
 
-Version 4.1.7.4 (13. December 2023 - rev7284)
-    No notable changes.
-
-Version 4.1.7.3 (07. December 2023 - rev7252)
-    No notable changes.
-
-Version 4.1.7.1 (06. September 2023 - rev7148)
-    No notable changes.
-
-Version 4.1.7.0 (18. August 2023 - rev7111)
-    Changed: Some default Name Server ports: WS now connects via port 80, WSS via 443.
-    Note: The Frontend Server ports are provided by the Name Server. They might be changed to 80/443 respectively at some point (but are not yet).
-
-Version 4.1.6.26 (09. August 2023 - rev7076)
-    Changed: Name Server default port for WS is now 80, WSS is 443.
-
-Version 4.1.6.25 (05. June 2023 - rev6925)
-    No notable changes.
-
-Version 4.1.6.24 (15. May 2023 - rev6894)
-    No notable changes.
-
-Version 4.1.6.23 (15. March 2023 - rev6743)
-    Note: No notable changes for Chat API.
-
-Version 4.1.6.22  (21. December 2022 - rev6637)
-    Note: No notable changes. Only Reatime API changed.
-
-Version 4.1.6.21  (14. December 2022 - rev6623)
-    Note: No notable changes.
-
-Version 4.1.6.20  (23. September 2022 - rev6568)
-    No notable changes.
-
-Version 4.1.6.19 (12. October 2022 - rev6519)
-    No notable changes.
+Version 5.0.0 (09. November 2023 - rev7225)
+    Changed: To semantic versioning with 3 digits only.
+    Removed: Support for .Net 3.5. From 5.x on we use .Net Standard 2.0 as minimum.
 
 Version 4.1.6.18 (20. September 2022 - rev6501)
     Added: More details to some reference docs.
@@ -141,7 +140,7 @@ Version 4.1.6.2 (17. June 2021)
     Changed: The enumeration CustomAuthenticationType was changed to fix naming inconsistencies. Use PlayStation4 and PlayStation5 respectively. Old variants are available as obsolete.
 
 Version 4.1.5.2 (12. March 2021)
-    ADDED: CustomAuthenticationType.Playstation5 (value 12).
+    Added: CustomAuthenticationType.Playstation5 (value 12).
 
 Version 4.1.5.0 (03. March 2021)
     Updated: ChatPeer ConfigUnitySockets() to the analog of the Realtime API.

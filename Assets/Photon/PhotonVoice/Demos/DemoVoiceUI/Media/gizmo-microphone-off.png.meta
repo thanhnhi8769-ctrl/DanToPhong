@@ -1,12 +1,5 @@
 fileFormatVersion: 2
 guid: 89c869f76d8c0474a8da08e71510f0f2
-AssetOrigin:
-  serializedVersion: 1
-  productId: 130518
-  packageName: Photon Voice 2
-  packageVersion: 2.64
-  assetPath: Assets/Photon/PhotonVoice/Demos/DemoVoiceUI/Media/gizmo-microphone-off.png
-  uploadId: 1012102
 TextureImporter:
   internalIDToNameTable:
   - first:

@@ -12,7 +12,7 @@ public class MenuLobbyMusic : MonoBehaviour
     [Range(0f, 1f)] public float amLuong = 0.45f;
 
     [Header("Nhạc sảnh chỉ phát ở các Scene này")]
-    public string[] danhSachSceneSanh = { "menu", "ShopScene", "LobbyScene", "SelectScene" };
+    public string[] danhSachSceneSanh = { SceneNames.Menu, SceneNames.Shop, SceneNames.Lobby, SceneNames.Select };
 
     [Header("Nút mute (tự tạo, không cần làm UI)")]
     public bool tuTaoNutMute = true;
@@ -59,7 +59,6 @@ public class MenuLobbyMusic : MonoBehaviour
 
         audioSource.clip = nhacMenuLobby;
         audioSource.loop = true;
-        audioSource.volume = amLuong;
         audioSource.playOnAwake = false;
 
         if (tuTaoNutMute) TaoNutMute();
@@ -89,18 +88,26 @@ public class MenuLobbyMusic : MonoBehaviour
         thoiDiemKiemTra = Time.unscaledTime + 0.15f;
 
         bool tat = NhacBiTat;
-        float mong = tat ? 0f : 1f;
+        float mucAmLuong = tat ? 0f : Mathf.Clamp01(amLuong);
 
-        if (tat != nhacBiTat || !Mathf.Approximately(AudioListener.volume, mong))
+        if (tat != nhacBiTat || (audioSource != null && !Mathf.Approximately(audioSource.volume, mucAmLuong)))
         {
             nhacBiTat = tat;
             ApDungNhac();
         }
 
-        // Đảm bảo chắc chắn không bao giờ phát nhạc sảnh khi đang ở trong trận đua
-        if (audioSource != null && audioSource.isPlaying && !LaSceneSanh(SceneManager.GetActiveScene().name))
+        if (audioSource == null) return;
+
+        bool laSanh = LaSceneSanh(SceneManager.GetActiveScene().name);
+        if (audioSource.isPlaying && !laSanh)
         {
             audioSource.Stop();
+        }
+        else if (!audioSource.isPlaying && nhacMenuLobby != null && laSanh)
+        {
+            audioSource.clip = nhacMenuLobby;
+            audioSource.volume = mucAmLuong;
+            audioSource.Play();
         }
     }
 
@@ -125,8 +132,8 @@ public class MenuLobbyMusic : MonoBehaviour
 
     private void ApDungNhac()
     {
-        AudioListener.pause = false;
-        AudioListener.volume = nhacBiTat ? 0f : 1f;
+        if (audioSource != null)
+            audioSource.volume = nhacBiTat ? 0f : Mathf.Clamp01(amLuong);
 
         if (iconImage != null)
             iconImage.sprite = nhacBiTat ? LayIconTat() : LayIconBat();
@@ -168,7 +175,6 @@ public class MenuLobbyMusic : MonoBehaviour
 
         if (laSanh)
         {
-            // Tắt các AudioSource nhạc nền loop khác trong scene sảnh để tránh chồng nhạc
             foreach (AudioSource src in FindObjectsByType<AudioSource>(FindObjectsSortMode.None))
             {
                 if (src != null && src != audioSource && src.loop && src.isPlaying)
@@ -180,13 +186,12 @@ public class MenuLobbyMusic : MonoBehaviour
             if (nhacMenuLobby != null && !audioSource.isPlaying)
             {
                 audioSource.clip = nhacMenuLobby;
-                audioSource.volume = amLuong;
+                audioSource.volume = nhacBiTat ? 0f : Mathf.Clamp01(amLuong);
                 audioSource.Play();
             }
         }
         else
         {
-            // Dừng hẳn nhạc sảnh khi bước vào đường đua
             if (audioSource.isPlaying)
             {
                 audioSource.Stop();
@@ -241,6 +246,9 @@ public class MenuLobbyMusic : MonoBehaviour
         nav.mode = Navigation.Mode.None;
         btn.navigation = nav;
         btn.onClick.AddListener(BatTatNhac);
+
+        if (nut.GetComponent<ButtonFx>() == null)
+            nut.AddComponent<ButtonFx>();
 
         GameObject iconObj = new GameObject("Icon", typeof(RectTransform), typeof(Image));
         iconObj.transform.SetParent(nut.transform, false);

@@ -17,7 +17,7 @@ namespace Photon.Voice.Unity
             if (this.Level >= level)
             {
                 if (level >= LogLevel.Info) Debug.Log(msg);
-                else if (level == LogLevel.Warning) Debug.Log(msg);
+                else if (level == LogLevel.Warning) Debug.LogWarning(msg);
                 // anything else is an error
                 else Debug.LogError(msg);
             }

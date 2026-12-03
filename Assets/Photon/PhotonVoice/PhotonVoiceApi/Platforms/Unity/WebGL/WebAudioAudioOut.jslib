@@ -11,6 +11,7 @@ mergeInto(LibraryManager.library, {
         if (!Module.PhotonVoice_WebAudioAudioOut_Global) {
             Module.PhotonVoice_WebAudioAudioOut_Global = {};
             Module.PhotonVoice_WebAudioAudioOut_Global.Sources = new Map();
+            Module.PhotonVoice_WebAudioAudioOut_Global.Pending = new Map(); // handle -> audioContext while the worklet is loading
             
             // Safari:
             Module.PhotonVoice_WebAudioAudioOut_Global.ResumeAudioContext = function() {
@@ -119,9 +120,15 @@ mergeInto(LibraryManager.library, {
         // end of Module.PhotonVoice_WebAudioAudioOut_Global creation
         
         
-        const audioContext = new AudioContext({
-            sampleRate: sampleRate
-        });
+        let audioContext;
+        try {
+            audioContext = new AudioContext({
+                sampleRate: sampleRate
+            });
+        } catch (err) {
+            console.error('[PV] PhotonVoice_WebAudioAudioOut_Start error: new AudioContext():', err);
+            return 1;
+        }
         
         const addProc = function(audioContext) {
             const playProc = new AudioWorkletNode(audioContext, 'photon-voice-play-processor', {processorOptions : {channels: channels, bufferSamples: bufferSamples}});
@@ -188,14 +195,27 @@ mergeInto(LibraryManager.library, {
             audioContext.resume();
         };
         
+        if (!audioContext.audioWorklet) {
+            // not a secure context or an old browser
+            console.error('[PV] PhotonVoice_WebAudioAudioOut_Start error: AudioWorklet is not available');
+            audioContext.close();
+            return 4;
+        }
+
+        Module.PhotonVoice_WebAudioAudioOut_Global.Pending.set(handle, audioContext);
         audioContext.audioWorklet.addModule(Module.PhotonVoice_WebAudioAudioOut_Global.PlayWorkerURL).then(
             function() {
+                if (!Module.PhotonVoice_WebAudioAudioOut_Global.Pending.delete(handle)) {
+                    return; // stopped while loading
+                }
                 addProc(audioContext);
                 console.log('[PV] PhotonVoice_WebAudioAudioOut_Start: audioContext.audioWorklet.addModule() OK');
             },
             function(x) {
                 console.error('[PV] PhotonVoice_WebAudioAudioOut_Start error: audioContext.audioWorklet.addModule():', x);
-                res = 1;
+                if (Module.PhotonVoice_WebAudioAudioOut_Global.Pending.delete(handle)) {
+                    audioContext.close();
+                }
             }
         )   
 
@@ -213,6 +233,7 @@ mergeInto(LibraryManager.library, {
     PhotonVoice_WebAudioAudioOut_Write: function(handle, data, dataLenFloat, offsetSamples) {
         const ctx = Module.PhotonVoice_WebAudioAudioOut_Global.Sources.get(handle);
         if (ctx) {
+            data >>>= 0; // above 2GB, the i32 is negative in js
             const x = HEAPF32.slice(data / 4, data / 4 + dataLenFloat);
             ctx.playProc.port.postMessage([x, offsetSamples]);
         }
@@ -222,7 +243,7 @@ mergeInto(LibraryManager.library, {
         const ctx = Module.PhotonVoice_WebAudioAudioOut_Global.Sources.get(handle);
         if (ctx) {
             ctx.gainNode.gain.value = x; // is enough but produces clicks
-            // smooth transition throws in FireFix: NotSupportedError: AudioParam.setValueCurveAtTime: Can't add events during a curve event
+            // smooth transition throws in Firefox: NotSupportedError: AudioParam.setValueCurveAtTime: Can't add events during a curve event
             //ctx.gainNode.gain.cancelScheduledValues(ctx.audioContext.currentTime);
             //ctx.gainNode.gain.setValueCurveAtTime([ctx.gainNode.gain.value, x], ctx.audioContext.currentTime, 0.01);
             return 0;
@@ -300,6 +321,13 @@ mergeInto(LibraryManager.library, {
             });
             Module.PhotonVoice_WebAudioAudioOut_Global.Sources.delete(handle);
             console.log('[PV] PhotonVoice_WebAudioAudioOut_Stop deletes handle', handle);
+        } else {
+            const audioContext = Module.PhotonVoice_WebAudioAudioOut_Global.Pending.get(handle);
+            if (audioContext) {
+                // still loading the worklet: Start() sees the missing entry and does not create the player
+                Module.PhotonVoice_WebAudioAudioOut_Global.Pending.delete(handle);
+                audioContext.close();
+            }
         }
     },
 });

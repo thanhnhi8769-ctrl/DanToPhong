@@ -128,6 +128,7 @@ namespace Photon.Voice
         internal LocalVoiceFramed(VoiceClient voiceClient, byte id, VoiceInfo voiceInfo, int inSampleRate, int channelId, VoiceCreateOptions opt)
         : base(voiceClient, id, voiceInfo, channelId, opt)
         {
+            onFramedAction = onFramed; // created once: passing the method group directly would allocate a delegate per call
 #if DUMP_TO_FILE
             file = File.Open("dump-" + fileCnt++ + ".raw", FileMode.Create);
 #endif
@@ -281,7 +282,7 @@ namespace Photon.Voice
             catch (Exception e)
             {
                 voiceClient.logger.Log(LogLevel.Error, LogPrefix + ": Exception in encode thread: " + e);
-                throw e;
+                // not rethrown: an unhandled exception on a background thread terminates a .NET process; finally disposes the voice
             }
             finally
             {
@@ -321,23 +322,7 @@ namespace Photon.Voice
                             var preProcessed = processFrame(buf, 0, preProcessorsCnt);
                             if (preProcessed != null)
                             {
-                                foreach (var framed in framer.Frame(preProcessed))
-                                {
-                                    var processed = processFrame(framed, preProcessorsCnt, processors.Count);
-                                    if (processed != null)
-                                    {
-                                        processNullFramesCnt = 0;
-                                        ((IEncoderDirect<T[]>)this.encoder).Input(processed);
-                                    }
-                                    else
-                                    {
-                                        processNullFramesCnt++;
-                                        if (processNullFramesCnt == 1)
-                                        {
-                                            this.encoder.EndOfStream();
-                                        }
-                                    }
-                                }
+                                framer.Frame(preProcessed, onFramedAction);
                             }
                             else
                             {
@@ -353,6 +338,26 @@ namespace Photon.Voice
                 else
                 {
                     throw new Exception(LogPrefix + ": PushData(T[]) called on encoder of unsupported type " + (this.encoder == null ? "null" : this.encoder.GetType().ToString()));
+                }
+            }
+        }
+
+        readonly Action<T[]> onFramedAction;
+
+        void onFramed(T[] framed)
+        {
+            var processed = processFrame(framed, preProcessorsCnt, processors.Count);
+            if (processed != null)
+            {
+                processNullFramesCnt = 0;
+                ((IEncoderDirect<T[]>)this.encoder).Input(processed);
+            }
+            else
+            {
+                processNullFramesCnt++;
+                if (processNullFramesCnt == 1)
+                {
+                    this.encoder.EndOfStream();
                 }
             }
         }

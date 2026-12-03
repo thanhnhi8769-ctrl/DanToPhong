@@ -16,4 +16,13 @@
     <ProjectReference Include="..\DanToPhong.Protocol\DanToPhong.Protocol.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="DanToPhong.Protocol.Smoke" />
+    <InternalsVisibleTo Include="T2T8ProtocolTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="RaceTrackCatalog.json" />
+  </ItemGroup>
+
 </Project>

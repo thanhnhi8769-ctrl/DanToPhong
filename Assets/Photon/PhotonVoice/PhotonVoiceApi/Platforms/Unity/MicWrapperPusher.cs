@@ -48,6 +48,12 @@ namespace Photon.Voice.Unity
                 this.onRead = go.AddComponent<MicWrapperPusherOnAudioFilterRead>();
 
                 this.mic = UnityMicrophone.Start(device, true, 1, frequency);
+                if (this.mic == null)
+                {
+                    Error = "Microphone.Start() returned null";
+                    logger.Log(LogLevel.Error, "[PV] MicWrapperPusher: " + Error);
+                    return;
+                }
                 audioSource.clip = mic;
                 audioSource.loop = true;
 
@@ -84,12 +90,21 @@ namespace Photon.Voice.Unity
 
         public void SetCallback(Action<float[]> callback, ObjectFactory<float[], int> bufferFactory, int optimalFrameSize)
         {
-            onRead.OnAudioFrame += (buf, ch) => callback(buf);
+            onRead.OnAudioFrame += (buf, ch) =>
+            {
+                // the pushed buffer is queued and later freed into bufferFactory
+                var b = bufferFactory.New(buf.Length);
+                Array.Copy(buf, b, buf.Length);
+                callback(b);
+            };
         }
 
         public void Dispose()
         {
-            UnityMicrophone.End(this.device);
+            if (this.mic != null) // started by this pusher (End() throws on WebGL)
+            {
+                UnityMicrophone.End(this.device);
+            }
             if (audioSource != null)
             {
                 GameObject.Destroy(audioSource.gameObject); // remove dynamically created object
@@ -105,18 +120,13 @@ namespace Photon.Voice.Unity
 
     class MicWrapperPusherOnAudioFilterRead : MonoBehaviour
     {
-        float[] frame2 = new float[0];
         public event Action<float[], int> OnAudioFrame;
         void OnAudioFilterRead(float[] frame, int channels)
         {
-            if (OnAudioFrame != null)
+            var onAudioFrame = OnAudioFrame;
+            if (onAudioFrame != null)
             {
-                if (frame2.Length != frame.Length)
-                {
-                    frame2 = new float[frame.Length];
-                }
-                Array.Copy(frame, frame2, frame.Length);
-                OnAudioFrame(frame2, channels);
+                onAudioFrame(frame, channels); // the subscriber copies the frame
             }
             Array.Clear(frame, 0, frame.Length);
         }

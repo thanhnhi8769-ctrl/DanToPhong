@@ -1,28 +1,20 @@
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
 using TMPro;
 using UnityEngine.SceneManagement;
-using Photon.Pun;
-using Photon.Realtime;
-using ExitGames.Client.Photon;
-using Hashtable = ExitGames.Client.Photon.Hashtable;
-
+using Unity.Cinemachine;
 
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem.UI;
 #endif
 
-public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
+public class GameManager : MonoBehaviour
 {
-    // EVENT_READY không còn dùng (Ready lưu bằng Custom Properties, không cache vào Room).
-    // Giữ hằng số để không vỡ mã nếu nơi khác tham chiếu.
-    private const byte EVENT_READY = 88;
-    private const byte EVENT_START_RACE = 89;
-    private const byte EVENT_YEU_CAU_THANG = 90;
-
     [Header("Thời gian")]
     public float thoiGianChoPhepVeDich = 30f;
     public float thoiGianHoiKhiQuaCheckPoint = 5f;
@@ -93,40 +85,38 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     public bool taoNutNhacTuDong = true;
     public Vector2 viTriNutNhac = new Vector2(-360f, -20f);
     public float kichThuocNutNhac = 48f;
-    
 
     [Header("Bắt đầu trận bằng phím (Enter dùng cho chat nên đổi sang phím khác)")]
     public KeyCode phimBatDauTran = KeyCode.F2;
 
-    [Header("Thời gian chờ khi vào scene / bắt đầu đua (theo cách các game đua làm: chờ ổn định -> 3-2-1-GO)")]
-    [Tooltip("Sau khi vào scene game, khóa nút START RACE trong ngần này giây để xe / map / mạng kịp ổn định")]
-    public float thoiGianOnDinhSauKhiVaoScene = 2f;
-    [Tooltip("Chờ tối đa bao lâu cho XE CỦA MÌNH xuất hiện. Quá hạn vẫn cho bắt đầu (tránh kẹt nếu map không có xe)")]
-    public float thoiGianToiDaChoXe = 8f;
-    [Tooltip("Nhiều người: đếm ngược 3-2-1-GO sau khi mọi người đã sẵn sàng (đồng bộ bằng giờ Photon)")]
+    [Header("Thời gian chờ khi vào scene / bắt đầu đua")]
+    public float thoiGianOnDinhSauKhiVaoScene = 1.5f;
+    public float thoiGianToiDaChoXe = 6f;
     public float demNguocBatDauNhieuNguoi = 3f;
-    [Tooltip("Chơi 1 người: đếm ngược sau khi bấm START RACE")]
     public float demNguocBatDauSolo = 1.5f;
-    [Tooltip("Sau khi đua bắt đầu, bỏ qua thắng / chạm nước trong ngần này giây (bảo vệ lúc xe vừa xuất hiện)")]
     public float thoiGianBaoVeSauKhiBatDau = 1.5f;
 
-    [Header("Mạng (chỉ nhiều người) - càng cao xe người khác càng mượt, nhưng tốn băng thông hơn")]
-    [Tooltip("PhotonNetwork.SendRate: số gói gửi mỗi giây")]
+    [Header("Mạng (chỉ nhiều người)")]
     public int tanSoGuiMang = 20;
-    [Tooltip("PhotonNetwork.SerializationRate: số lần đồng bộ vị trí mỗi giây (không vượt SendRate)")]
     public int tanSoDongBo = 10;
 
     [Header("Hiệu ứng nút (Màu trắng)")]
     public bool hieuUngNut = true;
     public Color mauVienNut = Color.white;
 
-    private const string KEY_READY = "Ready";
-    private const string KEY_ELIMINATED = "Eliminated";
-    private const string KEY_ELIM_AT = "ElimAt";
-    private const string KEY_SO_NGUOI = "SoNguoi";
+    [Header("Về phòng chờ / Select (Solo & Nhiều người)")]
+    public string tenScenePhongCho = SceneNames.Select;
+    public string tenSceneLobbyNhieuNguoi = SceneNames.Lobby;
+    public string chuNutVeLobbyNhieuNguoi = "BACK TO LOBBY";
+    public bool tuThemNutVePhongCho = true;
+    public string chuNutVePhongCho = "BACK TO SELECT";
+    public Vector2 doLechNutMoi = new Vector2(0f, -70f);
+
     private const string KEY_NHAC_TAT = "NhacBiTat";
-    private const string KEY_WINNER = "WinnerActor";     // Room property: người thắng duy nhất
-    private const string KEY_WIN_LAST = "WinByLast";     // Room property: thắng do còn lại cuối cùng
+
+    // Loại sự kiện gửi lên server (phải khớp với server)
+    private const string GAME_EVENT_FINISH = "FINISH";
+    private const string GAME_EVENT_ELIMINATE = "ELIMINATE";
 
     private static readonly Color MauVang = new Color(1f, 0.85f, 0.15f);
     private static readonly Color MauThua = new Color(1f, 0.35f, 0.35f);
@@ -142,7 +132,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private bool cheDoNhieuNguoi = false;
 
-    // Cho các script khác (HelpSystem...) biết đang chơi 1 người hay nhiều người
     public bool CheDoNhieuNguoi { get { return cheDoNhieuNguoi; } }
 
     private float thoiGianCoTheQuaLai = 0f;
@@ -150,27 +139,22 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private float thoiDiemBatDauDua = -1f;
     private bool isPaused = false;
     private bool banThanDaBam = false;
-    private bool daGuiLenhBatDau = false;
-    private readonly HashSet<int> dsActorDaSanSang = new HashSet<int>();
     private Button nutStartRaceCache;
     private TMP_Text chuNutStartRaceCache;
     private bool daTimReadyText = false;
 
-    // Cache trạng thái panel "sẵn sàng" để chỉ dựng lại chữ khi thật sự thay đổi
-    private int ssCuoi = -1;
-    private int tongCuoi = -1;
-    private bool ssBamCuoi = false;
-
-    // Chế độ mà nội dung TutorialPanel đang hiển thị (-1 = chưa vẽ, 0 = solo, 1 = nhiều người)
     private int cheDoTutorialDaVe = -1;
 
     private bool daCoNguoiThang = false;
-    private bool daDuyetThang = false;          // đã gửi yêu cầu thắng lên MasterClient
-    private bool yeuCauConLai = false;
-    private bool daCongBoThang = false;         // đã công bố người thắng trên máy này
+    private bool serverResultHandled;
     private bool daNhanThuongTranNay = false;
     private int soXuHienThiCuoi = -1;
     private int actorNguoiThang = -1;
+
+    // Về đích: gửi lên server rồi chờ server chốt người thắng (như Photon chờ MasterClient)
+    private bool choXacNhanThang = false;
+    private bool daGuiYeuCauThang = false;
+    private bool dangChoKetQua = false;      // đang xem người thắng trước khi hiện bảng kết quả
 
     private bool coKetQua = false;
     private bool kqThang = false;
@@ -179,6 +163,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private bool daQuetResultPanel = false;
     private bool daKetNoiPause = false;
     private bool daKetNoiEliminate = false;
+    private bool dangVePhongChung = false;
+    private bool daTaoNutVePhongCho = false;
 
     private bool nhacBiTat = false;
     private GameObject nutNhac;
@@ -227,7 +213,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private Coroutine coroutineSuKien;
 
     private bool dangXemTran = false;
-    private bool dangChoKetQua = false;
     private Camera camXem;
     private Transform mucTieuXem;
     private float thoiDiemQuetXeTiepTheo = 0f;
@@ -248,16 +233,20 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private Transform scooterCuaMinh;
     private float thoiDiemTimScooter = 0f;
 
-    // Theo dõi lúc bật/tắt chat để khóa phím một nhịp ngắn (tránh lọt phím Enter / phím vừa gõ)
     private bool chatTruoc = false;
     private float thoiDiemChatDoi = -10f;
 
-    // Chờ ổn định / đếm ngược bắt đầu
     private float thoiDiemVaoScene = 0f;
     private bool daOnDinhScene = false;
     private bool dangDemBatDau = false;
     private TMP_Text chuDemNguoc;
     private Coroutine coroutineDemNguoc;
+    private bool raceReadyReported;
+    private bool raceStartScheduled;
+    private bool raceStartFailureHandled;
+    private bool roomStreamReconnectPending;
+    private float roomStreamLostSince = -1f;
+    private float nextRoomStreamReconnectAt;
 
     private readonly Dictionary<GameObject, TMP_Text[]> cacheTextXu = new Dictionary<GameObject, TMP_Text[]>();
 
@@ -271,19 +260,12 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
     }
 
-    // =========================================================================
-    // KHỞI TẠO
-    // =========================================================================
     private void Awake()
     {
         if (instance != null && instance != this)
         {
-            // Nạp scene bất đồng bộ (PhotonNetwork.LoadLevel): bản GameManager của scene cũ có thể chưa kịp bị huỷ.
-            // Khi đó bản MỚI phải thay thế bản cũ, không được tự xoá mình (xoá cả GameObject sẽ làm map mới
-            // mất bảng hướng dẫn / HUD / kết quả). Chỉ bỏ bản thừa khi có 2 GameManager trong CÙNG 1 scene.
             if (instance.gameObject.scene == gameObject.scene)
             {
-                Debug.LogWarning("[GameManager] Có 2 GameManager trong cùng scene, bỏ bản thừa trên object: " + name);
                 enabled = false;
                 Destroy(this);
                 return;
@@ -306,20 +288,22 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         hieuUngSource = gameObject.AddComponent<AudioSource>();
         hieuUngSource.playOnAwake = false;
     }
-    // Thu nhỏ bằng localScale nên không bị LayoutGroup ghi đè. Phải chạy TRƯỚC khi ButtonFx gắn vào
-    // (ButtonFx lấy scale lúc khởi tạo làm gốc cho hiệu ứng hover) - KetNoiNutPausePanel chạy trong Start trước GanHieuUngChoMoiNut nên đúng thứ tự.
-    
-    public override void OnEnable()
+
+    private void OnEnable()
     {
-        base.OnEnable();
         if (instance == null) instance = this;
-        PhotonNetwork.AddCallbackTarget(this);
+        TcpGameplaySync.GameResultReceived += OnServerGameResult;
+        TcpGameplaySync.CheckpointCollected += OnServerCheckpointCollected;
+        TcpGameplaySync.PlayerEliminated += OnServerPlayerEliminated;
+        TcpGameplaySync.PlayerDisconnected += OnServerPlayerDisconnected;
     }
 
-    public override void OnDisable()
+    private void OnDisable()
     {
-        base.OnDisable();
-        PhotonNetwork.RemoveCallbackTarget(this);
+        TcpGameplaySync.GameResultReceived -= OnServerGameResult;
+        TcpGameplaySync.CheckpointCollected -= OnServerCheckpointCollected;
+        TcpGameplaySync.PlayerEliminated -= OnServerPlayerEliminated;
+        TcpGameplaySync.PlayerDisconnected -= OnServerPlayerDisconnected;
         if (instance == this) instance = null;
     }
 
@@ -350,8 +334,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         return null;
     }
 
-    // Tìm panel UI cấp cao nhất trong scene này có tên chứa từ khoá (kể cả đang ẩn).
-    // Dùng khi map khác đặt tên panel không đúng như map gốc. Chỉ gọi khi panel còn thiếu.
     private GameObject TimPanelTheoTuKhoa(params string[] tuKhoa)
     {
         GameObject tot = null;
@@ -372,7 +354,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (n.Contains(tuKhoa[i])) { khop = true; break; }
             }
             if (!khop) continue;
-
             if (t.GetComponentsInChildren<TMP_Text>(true).Length < 2) continue;
 
             int doSau = 0;
@@ -384,11 +365,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 tot = t.gameObject;
             }
         }
-
         return tot;
     }
 
-    // Quét scene MỘT lần cho nhiều tên (thay cho 5 lần quét toàn bộ Transform)
     private Dictionary<string, GameObject> QuetObjectTheoTen(params string[] cacTen)
     {
         var kq = new Dictionary<string, GameObject>(cacTen.Length);
@@ -409,7 +388,42 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         return kq;
     }
 
-    // Nội dung bảng hướng dẫn trước trận: khác nhau giữa 1 người và nhiều người
+    private void HienThiMotPanel(GameObject panelCanBat)
+    {
+        GameObject[] cacPanelChinh = new GameObject[]
+        {
+            gameOverObject,
+            winGameObject,
+            resultPanelObject,
+            eliminatePanelObject,
+            tutorialPanelObject,
+            pausePanelObject
+        };
+
+        for (int i = 0; i < cacPanelChinh.Length; i++)
+        {
+            if (cacPanelChinh[i] != null && cacPanelChinh[i] != panelCanBat)
+                cacPanelChinh[i].SetActive(false);
+        }
+
+        if (panelKhac != null)
+        {
+            for (int i = 0; i < panelKhac.Length; i++)
+            {
+                if (panelKhac[i] != null && panelKhac[i] != panelCanBat)
+                    panelKhac[i].SetActive(false);
+            }
+        }
+
+        if (panelCanBat != null && !panelCanBat.activeSelf)
+            panelCanBat.SetActive(true);
+    }
+
+    public void AnTatCaPanel()
+    {
+        HienThiMotPanel(null);
+    }
+
     private void CapNhatNoiDungTutorial()
     {
         if (tutorialPanelObject == null) return;
@@ -421,11 +435,11 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         {
             if (t == null) continue;
 
-            if (t.gameObject.name.Equals("ContentText", System.StringComparison.OrdinalIgnoreCase))
+            if (t.gameObject.name.Equals("ContentText", StringComparison.OrdinalIgnoreCase))
                 content = t;
             else if (title == null &&
-                     (t.gameObject.name.Equals("Text (TMP)", System.StringComparison.OrdinalIgnoreCase) ||
-                      t.gameObject.name.Equals("Title", System.StringComparison.OrdinalIgnoreCase)))
+                     (t.gameObject.name.Equals("Text (TMP)", StringComparison.OrdinalIgnoreCase) ||
+                      t.gameObject.name.Equals("Title", StringComparison.OrdinalIgnoreCase)))
                 title = t;
         }
 
@@ -463,10 +477,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 "Avoid obstacles and reach the finish line before time runs out.\n\n" +
                 CHECKPOINT +
                 "<b><color=#B8C0C8>COINS & REWARDS</color></b>\n" +
-                "Finish the race: <color=#FFD633><b>+10 COINS</b></color>\n" +
-                "Spend coins in the SHOP to unlock 25 custom scooter colors.\n\n" +
-                "<b><color=#B8C0C8>SOLO</color></b>\n" +
-                "Press START RACE to begin. ESC pauses the game.";
+                "Finish the race: <color=#FFD633><b>+10 COINS</b></color>";
         }
 
         content.fontStyle = FontStyles.Normal;
@@ -480,7 +491,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         cheDoTutorialDaVe = cheDoNhieuNguoi ? 1 : 0;
     }
 
-    // Quét toàn scene: chỉ gọi khi khởi tạo hoặc khi EventSystem bị mất
     private void DamBaoEventSystemDuyNhat()
     {
         EventSystem[] allEs = FindObjectsByType<EventSystem>(FindObjectsInactive.Include, FindObjectsSortMode.None);
@@ -537,7 +547,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
     }
 
-    // Chỉ đưa lên cuối danh sách con khi chưa ở cuối (tránh làm bẩn canvas vô ích)
     private static void DatCuoi(Transform t)
     {
         if (t == null || t.parent == null) return;
@@ -548,9 +557,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (g != null && g.color != c) g.color = c;
     }
-    
-
-    
 
     private void KetNoiNutPausePanel()
     {
@@ -587,40 +593,125 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
     }
 
-    private void KetNoiNutResultPanel()
+    private void KetNoiNutResultPanel(GameObject targetPanel = null)
     {
-        if (resultPanelObject == null) return;
+        GameObject panel = targetPanel != null ? targetPanel :
+            (resultPanelObject != null ? resultPanelObject :
+            (gameOverObject != null ? gameOverObject : winGameObject));
+        if (panel == null) return;
 
-        foreach (Graphic g in resultPanelObject.GetComponentsInChildren<Graphic>(true))
+        foreach (Graphic g in panel.GetComponentsInChildren<Graphic>(true))
         {
             if (g != null && g.GetComponentInParent<Button>() == null)
                 g.raycastTarget = false;
         }
 
-        foreach (Button button in resultPanelObject.GetComponentsInChildren<Button>(true))
+        Button[] buttons = panel.GetComponentsInChildren<Button>(true);
+        if (buttons.Length == 0) return;
+
+        if (!cheDoNhieuNguoi)
         {
-            if (button == null) continue;
-
-            string key = button.gameObject.name.ToLowerInvariant();
-            foreach (TMP_Text label in button.GetComponentsInChildren<TMP_Text>(true))
-                if (label != null) key += " " + label.text.ToLowerInvariant();
-
-            if (key.Contains("restart") || key.Contains("again") || key.Contains("retry"))
-            {
-                button.onClick.RemoveAllListeners();
-                button.onClick.AddListener(RestartGame);
-                KichHoatClickChoNut(button);
-            }
-            else if (key.Contains("menu") || key.Contains("quit") || key.Contains("exit") || key.Contains("lobby"))
-            {
-                button.onClick.RemoveAllListeners();
-                button.onClick.AddListener(QuitGame);
-                KichHoatClickChoNut(button);
-            }
+            ConfigureSoloResultPanel(panel);
+            return;
         }
+
+        string nhanLobby = string.IsNullOrWhiteSpace(chuNutVeLobbyNhieuNguoi) ? "BACK TO LOBBY" : chuNutVeLobbyNhieuNguoi;
+        Button lobbyButton = buttons.FirstOrDefault(b => GetResultButtonKey(b).Contains("lobby"));
+        Button menuButton = buttons.FirstOrDefault(b =>
+            b != lobbyButton && (GetResultButtonKey(b).Contains("menu") ||
+                GetResultButtonKey(b).Contains("quit") || GetResultButtonKey(b).Contains("exit")));
+        if (menuButton == null)
+            menuButton = buttons.FirstOrDefault(b => b != lobbyButton);
+
+        if (menuButton != null && lobbyButton == null)
+            lobbyButton = CloneResultButton(menuButton, "Btn_BackToLobby", nhanLobby);
+        else if (lobbyButton != null && menuButton == null)
+            menuButton = CloneResultButton(lobbyButton, "Btn_BackToMenu", "BACK TO MENU");
+
+        if (menuButton != null)
+        {
+            menuButton.onClick.RemoveAllListeners();
+            menuButton.onClick.AddListener(RoiPhongVaVeMenu);
+            SetResultButtonLabel(menuButton, "BACK TO MENU");
+            KichHoatClickChoNut(menuButton);
+        }
+        if (lobbyButton != null)
+        {
+            lobbyButton.onClick.RemoveAllListeners();
+            lobbyButton.onClick.AddListener(VePhongChung);
+            SetResultButtonLabel(lobbyButton, nhanLobby);
+            KichHoatClickChoNut(lobbyButton);
+        }
+        foreach (Button b in panel.GetComponentsInChildren<Button>(true))
+            if (b != menuButton && b != lobbyButton)
+                b.gameObject.SetActive(false);
+
+        if (menuButton != null && lobbyButton != null)
+            daTaoNutVePhongCho = true;
     }
 
-    // Bảng "bị loại": STAY & WATCH = ẩn bảng để xem tiếp, LEAVE MATCH = rời trận về menu (chỉ kết nối / sửa chữ 1 lần)
+    private static string GetResultButtonKey(Button button)
+    {
+        string key = button.gameObject.name.ToLowerInvariant();
+        foreach (TMP_Text label in button.GetComponentsInChildren<TMP_Text>(true))
+            if (label != null) key += " " + label.text.ToLowerInvariant();
+        return key;
+    }
+
+    private static void SetResultButtonLabel(Button button, string text)
+    {
+        foreach (TMP_Text label in button.GetComponentsInChildren<TMP_Text>(true))
+            if (label != null) label.text = text;
+    }
+
+    private void ConfigureSoloResultPanel(GameObject panel)
+    {
+        if (panel == null) return;
+        Button[] buttons = panel.GetComponentsInChildren<Button>(true);
+        if (buttons.Length == 0) return;
+
+        string nhanSelect = string.IsNullOrWhiteSpace(chuNutVePhongCho) ? "BACK TO SELECT" : chuNutVePhongCho;
+        Button menuButton = buttons.FirstOrDefault(b =>
+            GetResultButtonKey(b).Contains("menu") ||
+            GetResultButtonKey(b).Contains("quit") ||
+            GetResultButtonKey(b).Contains("exit"));
+        Button selectButton = buttons.FirstOrDefault(b =>
+            b != menuButton && GetResultButtonKey(b).Contains("select"));
+
+        if (menuButton == null)
+            menuButton = buttons[0];
+        if (selectButton == null)
+            selectButton = buttons.FirstOrDefault(b => b != menuButton);
+
+        if (menuButton != null && selectButton == null)
+            selectButton = CloneResultButton(menuButton, "Btn_SoloBackToSelect", nhanSelect);
+        else if (selectButton != null && menuButton == null)
+            menuButton = CloneResultButton(selectButton, "Btn_SoloBackToMenu", "BACK TO MENU");
+
+        if (menuButton != null)
+        {
+            menuButton.onClick.RemoveAllListeners();
+            menuButton.onClick.AddListener(QuitGame);
+            SetResultButtonLabel(menuButton, "BACK TO MENU");
+            KichHoatClickChoNut(menuButton);
+        }
+
+        if (selectButton != null)
+        {
+            selectButton.onClick.RemoveAllListeners();
+            selectButton.onClick.AddListener(ReturnToSelectScene);
+            SetResultButtonLabel(selectButton, nhanSelect);
+            KichHoatClickChoNut(selectButton);
+        }
+
+        foreach (Button b in panel.GetComponentsInChildren<Button>(true))
+            if (b != selectButton && b != menuButton)
+                b.gameObject.SetActive(false);
+
+        if (selectButton != null && menuButton != null)
+            daTaoNutVePhongCho = true;
+    }
+
     private void KetNoiNutEliminatePanel()
     {
         if (eliminatePanelObject == null || daKetNoiEliminate) return;
@@ -695,11 +786,12 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         foreach (TMP_Text t in cacChuKhac)
         {
-            if (t != null && t.text.Trim().Equals("NEW TEXT", System.StringComparison.OrdinalIgnoreCase))
+            if (t != null && t.text.Trim().Equals("NEW TEXT", StringComparison.OrdinalIgnoreCase))
                 t.gameObject.SetActive(false);
         }
     }
 
+    // Chỉ ẩn bảng "bị loại" để xem tiếp (như bản Photon)
     public void AnBangLoaiVaXem()
     {
         if (eliminatePanelObject != null) eliminatePanelObject.SetActive(false);
@@ -708,6 +800,18 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private void KetNoiNutBatDauTutorial()
     {
         if (tutorialPanelObject == null) return;
+
+        foreach (Button b in tutorialPanelObject.GetComponentsInChildren<Button>(true))
+        {
+            if (b == null) continue;
+            string tenNut = b.gameObject.name.ToLowerInvariant();
+            string chuNut = "";
+            foreach (TMP_Text lbl in b.GetComponentsInChildren<TMP_Text>(true))
+                if (lbl != null) chuNut += " " + lbl.text.ToLowerInvariant();
+
+            if (tenNut.Contains("morehelp") || tenNut.Contains("nutxemthemhelp") || chuNut.Contains("more help"))
+                b.gameObject.SetActive(false);
+        }
 
         foreach (Graphic g in tutorialPanelObject.GetComponentsInChildren<Graphic>(true))
         {
@@ -720,7 +824,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         foreach (Button b in tutorialPanelObject.GetComponentsInChildren<Button>(true))
         {
-            if (b == null || b.gameObject.name == "NutXemThemHelp") continue;
+            if (b == null || !b.gameObject.activeSelf || b.gameObject.name == "NutXemThemHelp") continue;
 
             int diem = 0;
             string ten = b.gameObject.name.ToLowerInvariant();
@@ -763,7 +867,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         nutStartRaceCache = nutBatDau;
         KichHoatClickChoNut(nutBatDau);
         nutBatDau.onClick.RemoveAllListeners();
-        nutBatDau.onClick.AddListener(BatDauGame);
+        nutBatDau.onClick.AddListener(BatDauGame);      // KHÔNG phải MoKhoaVaChayNgay: phải qua luồng sẵn sàng
 
         foreach (TMP_Text label in nutBatDau.GetComponentsInChildren<TMP_Text>(true))
         {
@@ -783,7 +887,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         if (!daTimReadyText)
         {
-            daTimReadyText = true;     // chỉ quét scene 1 lần
+            daTimReadyText = true;
             GameObject objText = TimObjectTheoTenChinhXac("ReadyStatusText");
             if (objText != null) readyStatusText = objText.GetComponent<TMP_Text>();
             if (readyStatusText != null) return;
@@ -823,7 +927,62 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             readyStatusText = tmp;
         }
     }
+    public void BatDauGame()
+    {
+        if (daBatDauDua || dangDemBatDau) return;
+        if (!SanSangDeBatDau()) return;
+        XacDinhCheDo();
 
+        // Solo: đếm ngược ngắn rồi chạy
+        if (!cheDoNhieuNguoi)
+        {
+            banThanDaBam = true;
+            if (nutStartRaceCache != null) nutStartRaceCache.interactable = false;
+            BatDauDemNguoc(ClockSync.ServerNow(), demNguocBatDauSolo);
+            return;
+        }
+
+        // Nhiều người: chỉ báo READY, KHÔNG tự đếm ngược
+        if (banThanDaBam) return;
+        banThanDaBam = true;
+
+        if (nutStartRaceCache != null) nutStartRaceCache.interactable = false;
+        if (chuNutStartRaceCache != null) chuNutStartRaceCache.text = "WAITING...";
+        CapNhatSoNguoiSanSangUI();
+
+        StartCoroutine(SendRaceReadyWhenSceneIsStable());
+    }
+
+    private void HienTrangThaiCho(string noiDung)
+    {
+        DamBaoTextTrangThaiSanSang();
+        if (readyStatusText == null) return;
+        readyStatusText.text = noiDung;
+        readyStatusText.gameObject.SetActive(true);
+        readyStatusText.transform.SetAsLastSibling();
+    }
+
+    private void CapNhatSoNguoiSanSangUI()
+    {
+        if (!cheDoNhieuNguoi || daBatDauDua || dangDemBatDau)
+            return;
+
+        int tong = TcpGameplaySync.SoNguoiTrongPhong;
+        int sanSang = TcpGameplaySync.SoNguoiSanSang;
+        if (tong <= 0)
+        {
+            HienTrangThaiCho(banThanDaBam
+                ? "WAITING FOR OTHER PLAYERS..."
+                : "PRESS START RACE WHEN YOU ARE READY");
+            return;
+        }
+
+        int chuaSanSang = Mathf.Max(0, tong - sanSang);
+        if (banThanDaBam)
+            HienTrangThaiCho($"READY: {sanSang}/{tong} — WAITING FOR {chuaSanSang} PLAYER(S)...");
+        else
+            HienTrangThaiCho($"READY: {sanSang}/{tong} — PRESS START RACE ({chuaSanSang} NOT READY)");
+    }
     private GameObject TimObjectTrongCanvas(string tuKhoa)
     {
         Canvas canvas = LayCanvasChinh();
@@ -869,16 +1028,26 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (daBatDauDua) return;
 
-        int soNguoi = 1;
-        if (PhotonNetwork.IsConnected && PhotonNetwork.InRoom)
-        {
-            soNguoi = PhotonNetwork.CurrentRoom.PlayerCount;
-            if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(KEY_SO_NGUOI, out object v) && v != null)
-                soNguoi = Mathf.Max(soNguoi, System.Convert.ToInt32(v));
-        }
-        cheDoNhieuNguoi = soNguoi > 1;
+        // Giống Photon (soNguoi > 1): có phòng nhưng chỉ còn 1 người thì chơi như Solo.
+        // SoNguoiTrongPhong = 0 nghĩa là chưa biết -> giữ chế độ nhiều người cho an toàn.
+        bool trongPhong = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
+        bool chiMotNguoi = TcpGameplaySync.SoNguoiTrongPhong == 1;
+        bool cheDoCu = cheDoNhieuNguoi;
+        cheDoNhieuNguoi = trongPhong && !chiMotNguoi;
 
-        // Có người vào/ra phòng làm đổi chế độ khi bảng hướng dẫn đang mở: vẽ lại nội dung cho đúng
+        // Đang chờ người khác mà giờ chỉ còn mình: trả nút START về để chơi Solo
+        if (cheDoCu && !cheDoNhieuNguoi)
+        {
+            banThanDaBam = false;
+            raceReadyReported = false;
+            if (readyStatusText != null) readyStatusText.gameObject.SetActive(false);
+            if (daOnDinhScene)
+            {
+                if (nutStartRaceCache != null) nutStartRaceCache.interactable = true;
+                if (chuNutStartRaceCache != null) chuNutStartRaceCache.text = "START RACE";
+            }
+        }
+
         int cheDo = cheDoNhieuNguoi ? 1 : 0;
         if (tutorialPanelObject != null && cheDo != cheDoTutorialDaVe)
             CapNhatNoiDungTutorial();
@@ -889,7 +1058,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         thoiDiemVaoScene = Time.unscaledTime;
         XacDinhCheDo();
 
-        // Quét scene 1 lần duy nhất cho tất cả panel
         var found = QuetObjectTheoTen("TutorialPanel", "ResultPanel", "PausePanel", "EliminatedPanel", "time");
         GameObject g;
         if (found.TryGetValue("TutorialPanel", out g)) tutorialPanelObject = g;
@@ -898,41 +1066,37 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (found.TryGetValue("EliminatedPanel", out g)) eliminatePanelObject = g;
         if (timeGameObject == null && found.TryGetValue("time", out g)) timeGameObject = g;
 
-        // Map khác đặt tên panel khác: tìm thêm theo từ khoá để không sót panel mẫu ("New Text") đang bật sẵn
         if (tutorialPanelObject == null) tutorialPanelObject = TimPanelTheoTuKhoa("tutorial");
         if (resultPanelObject == null) resultPanelObject = TimPanelTheoTuKhoa("result");
         if (pausePanelObject == null) pausePanelObject = TimPanelTheoTuKhoa("pause");
         if (gameOverObject == null) gameOverObject = TimPanelTheoTuKhoa("gameover", "game_over");
         if (winGameObject == null) winGameObject = TimPanelTheoTuKhoa("wingame", "winpanel", "win_game");
 
-        Debug.Log($"[GameManager] scene={gameObject.scene.name} | tutorial={(tutorialPanelObject != null)} result={(resultPanelObject != null)} " +
-                  $"pause={(pausePanelObject != null)} gameOver={(gameOverObject != null)} win={(winGameObject != null)} | nhieuNguoi={cheDoNhieuNguoi}");
-
         CapNhatNoiDungTutorial();
         DamBaoEventSystemDuyNhat();
         DamBaoRaycasterChoPanel(tutorialPanelObject);
         DamBaoRaycasterChoPanel(pausePanelObject);
         DamBaoRaycasterChoPanel(resultPanelObject);
+        DamBaoRaycasterChoPanel(winGameObject);
+        DamBaoRaycasterChoPanel(gameOverObject);
         KetNoiNutBatDauTutorial();
-        DatNutDangTai();                 // khóa nút START RACE cho tới khi scene ổn định
+        DatNutDangTai();
         DamBaoTextTrangThaiSanSang();
         KetNoiNutPausePanel();
-        KetNoiNutResultPanel();
+        KetNoiNutResultPanel(resultPanelObject);
+        KetNoiNutResultPanel(winGameObject);
+        KetNoiNutResultPanel(gameOverObject);
 
         danhSachDongXu = GameObject.FindGameObjectsWithTag("CheckPoint");
+        System.Array.Sort(danhSachDongXu, CompareCheckpoints);
 
         if (eliminatePanelObject == null)
             eliminatePanelObject = TimObjectTrongCanvas("eliminate");
 
         KetNoiNutEliminatePanel();
 
-        if (timeGameObject != null) timeGameObject.SetActive(tutorialPanelObject == null);
-        if (gameOverObject != null) gameOverObject.SetActive(false);
-        if (winGameObject != null) winGameObject.SetActive(false);
-        if (resultPanelObject != null) resultPanelObject.SetActive(false);
-        if (eliminatePanelObject != null) eliminatePanelObject.SetActive(false);
-        if (pausePanelObject != null) pausePanelObject.SetActive(false);
-
+        AnTatCaPanel();
+        if (timeGameObject != null) timeGameObject.SetActive(false);
         if (readyStatusText != null) readyStatusText.gameObject.SetActive(false);
 
         KhoiTaoHienThiXu();
@@ -943,43 +1107,36 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (taoNutNhacTuDong) TaoNutNhac();
         if (hieuUngNut) GanHieuUngChoMoiNut();
 
-        if (cheDoNhieuNguoi && PhotonNetwork.InRoom)
-        {
-            PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable
-            {
-                { KEY_READY, false },
-                { KEY_ELIMINATED, false },
-                { KEY_ELIM_AT, null }
-            });
-
-            // Mượt hơn khi xem người khác: mặc định PUN đồng bộ vị trí rất thưa (khoảng 10 lần / giây)
-            PhotonNetwork.SendRate = Mathf.Clamp(tanSoGuiMang, 10, 60);
-            PhotonNetwork.SerializationRate = Mathf.Clamp(tanSoDongBo, 10, PhotonNetwork.SendRate);
-            Debug.Log($"[GameManager] Mạng: SendRate={PhotonNetwork.SendRate} SerializationRate={PhotonNetwork.SerializationRate}");
-
-            // Xóa kết quả thắng còn sót từ ván trước (phòng được dùng lại) để không hiện bảng kết thúc nhầm
-            if (PhotonNetwork.IsMasterClient)
-            {
-                PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable
-                {
-                    { KEY_WINNER, null },
-                    { KEY_WIN_LAST, null }
-                });
-            }
-        }
-
         HienThiThoiGianGame();
 
-        if (tutorialPanelObject != null)
+        if (cheDoNhieuNguoi)
         {
-            tutorialPanelObject.SetActive(true);
+            NetClient.GetOrCreate().ResetEventCursors();
+            _ = EnsureRoomStreamAsync();
+            StartCoroutine(PollTrangThaiPhong());
+            
+            if (tutorialPanelObject != null)
+            {
+                HienThiMotPanel(tutorialPanelObject);
+                tutorialPanelObject.transform.SetAsLastSibling();
+                MoKhoaChuot();
+                BatNhacNen();
+                // Nút START RACE vẫn khóa ("LOADING...") tới khi scene ổn định (CapNhatNutBatDau mở khóa)
+                CapNhatSoNguoiSanSangUI();
+            }
+            else
+            {
+                // Map không có bảng hướng dẫn: tự báo sẵn sàng rồi chờ server ra lệnh bắt đầu
+                banThanDaBam = true;
+                StartCoroutine(SendRaceReadyWhenSceneIsStable());
+            }
+        }
+        else if (tutorialPanelObject != null)
+        {
+            HienThiMotPanel(tutorialPanelObject);
             tutorialPanelObject.transform.SetAsLastSibling();
             MoKhoaChuot();
             BatNhacNen();
-
-            // KHÔNG đặt Time.timeScale = 0 ở đây nữa (Solo trước đây làm vậy):
-            // xe và đồng hồ vốn đã bị khóa bởi daBatDauDua, còn chat / voice / Photon / coroutine
-            // chạy theo thời gian game nên bị đóng băng khi timeScale = 0. Pause trong Solo vẫn dừng game như cũ.
             KiemTraSanSang();
         }
         else
@@ -989,162 +1146,24 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     }
 
     // =========================================================================
-    // BẮT ĐẦU ĐUA & ĐỒNG BỘ SẴN SÀNG
-    // Ready lưu bằng Custom Properties (bền, không bị nhận lại sự kiện cũ).
-    // Chỉ MasterClient được phát lệnh bắt đầu.
+    // BẮT ĐẦU ĐUA & ĐỒNG BỘ SẴN SÀNG (giống Photon)
+    // Bấm START = báo READY lên server -> CHỜ server báo bắt đầu -> mọi máy cùng đếm 3-2-1-GO.
     // =========================================================================
-    public void BatDauGame()
-    {
-        if (daBatDauDua || dangDemBatDau) return;
+    
 
-        // Mới vào scene: chờ xe / map / mạng ổn định rồi mới cho bấm (tránh vào quá nhanh gây lỗi)
-        if (!SanSangDeBatDau()) return;
-
-        XacDinhCheDo();
-
-        // Solo: đếm ngược ngắn rồi bắt đầu, không đụng Photon
-        if (!cheDoNhieuNguoi || !PhotonNetwork.InRoom)
-        {
-            BatDauDemNguoc(-1.0, demNguocBatDauSolo);
-            return;
-        }
-
-        if (banThanDaBam) return;
-        banThanDaBam = true;
-
-        dsActorDaSanSang.Add(PhotonNetwork.LocalPlayer.ActorNumber);
-
-        // Cập nhật Custom Properties -> OnPlayerPropertiesUpdate trên mọi máy -> KiemTraSanSang
-        PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable { { KEY_READY, true } });
-
-        KiemTraSanSang();
-    }
-
-    public void OnEvent(EventData photonEvent)
-    {
-        if (photonEvent.Code == EVENT_START_RACE)
-        {
-            // Mốc giờ Photon do Chủ phòng gửi: mọi máy cùng đếm 3-2-1-GO rồi xuất phát cùng lúc
-            double mocBatDau = photonEvent.CustomData is double tg ? tg : PhotonNetwork.Time + 1.0;
-            BatDauDemNguoc(mocBatDau, 0f);
-        }
-        else if (photonEvent.Code == EVENT_YEU_CAU_THANG)
-        {
-            // Chỉ MasterClient xử lý yêu cầu thắng
-            if (!cheDoNhieuNguoi || !PhotonNetwork.IsMasterClient) return;
-
-            object[] d = photonEvent.CustomData as object[];
-            if (d == null || d.Length < 2) return;
-
-            MasterXacNhanThang(System.Convert.ToInt32(d[0]), d[1] is bool b && b);
-        }
-    }
-
+    
     private void KiemTraSanSang()
     {
-        if (daBatDauDua || dangDemBatDau) return;
-
-        XacDinhCheDo();
-
-        if (!cheDoNhieuNguoi || !PhotonNetwork.InRoom)
-        {
-            if (readyStatusText != null && readyStatusText.gameObject.activeSelf)
-                readyStatusText.gameObject.SetActive(false);
-
-            // Về lại 1 người: lần sau vào chế độ nhiều người phải dựng lại chữ
-            ssCuoi = tongCuoi = -1;
-            return;
-        }
-
-        DamBaoTextTrangThaiSanSang();
-
-        int tong = PhotonNetwork.CurrentRoom.PlayerCount;
-        int sanSang = 0;
-
-        Player[] ds = PhotonNetwork.PlayerList;   // chỉ người còn trong phòng
-        for (int i = 0; i < ds.Length; i++)
-        {
-            Player p = ds[i];
-            bool pReady = (p.IsLocal && banThanDaBam) ||
-                          (p.CustomProperties.TryGetValue(KEY_READY, out object v) && v is bool b && b);
-            if (pReady)
-            {
-                dsActorDaSanSang.Add(p.ActorNumber);
-                sanSang++;
-            }
-            else
-            {
-                dsActorDaSanSang.Remove(p.ActorNumber);
-            }
-        }
-
-        // Chỉ cập nhật giao diện khi số liệu thật sự đổi
-        if (sanSang != ssCuoi || tong != tongCuoi || banThanDaBam != ssBamCuoi)
-        {
-            ssCuoi = sanSang;
-            tongCuoi = tong;
-            ssBamCuoi = banThanDaBam;
-
-            if (readyStatusText != null)
-            {
-                if (!readyStatusText.gameObject.activeSelf)
-                {
-                    readyStatusText.gameObject.SetActive(true);
-                    readyStatusText.transform.SetAsLastSibling();
-                }
-
-                readyStatusText.text = banThanDaBam
-                    ? $"WAITING FOR PLAYERS... ({sanSang}/{tong} READY)"
-                    : $"PRESS START RACE ({sanSang}/{tong} READY)";
-            }
-
-            if (chuNutStartRaceCache != null)
-            {
-                chuNutStartRaceCache.text = banThanDaBam
-                    ? $"WAITING ({sanSang}/{tong})"
-                    : (daOnDinhScene ? "START RACE" : "LOADING...");
-            }
-
-            if (nutStartRaceCache != null)
-                nutStartRaceCache.interactable = !banThanDaBam && daOnDinhScene;
-        }
-
-        // CHỈ MasterClient phát lệnh bắt đầu
-        if (sanSang >= tong && tong >= 2 && PhotonNetwork.IsMasterClient && !daGuiLenhBatDau)
-        {
-            daGuiLenhBatDau = true;
-
-            // Xóa kết quả thắng của ván trước (nếu phòng được dùng lại)
-            PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable
-            {
-                { KEY_WINNER, null },
-                { KEY_WIN_LAST, null }
-            });
-
-            // Gửi MỐC GIỜ PHOTON (đồng bộ giữa các máy ~vài chục ms) thay vì "bắt đầu ngay":
-            // các máy tải map nhanh chậm khác nhau, nhưng cùng đếm tới một mốc nên xuất phát cùng lúc
-            double mocBatDau = PhotonNetwork.Time + Mathf.Max(0.5f, demNguocBatDauNhieuNguoi);
-            PhotonNetwork.RaiseEvent(
-                EVENT_START_RACE,
-                mocBatDau,
-                new RaiseEventOptions { Receivers = ReceiverGroup.All },   // không cache vào Room
-                SendOptions.SendReliable
-            );
-            BatDauDemNguoc(mocBatDau, 0f);
-        }
+        if (cheDoNhieuNguoi && !daBatDauDua) return;
+        if (readyStatusText != null && readyStatusText.gameObject.activeSelf)
+            readyStatusText.gameObject.SetActive(false);
     }
 
-    // =========================================================================
-    // CHỜ ỔN ĐỊNH KHI MỚI VÀO SCENE + ĐẾM NGƯỢC 3-2-1-GO
-    // =========================================================================
     private bool SanSangDeBatDau()
     {
         float troi = Time.unscaledTime - thoiDiemVaoScene;
         if (troi < thoiGianOnDinhSauKhiVaoScene) return false;
-
-        // Phải có xe của MÌNH rồi mới được sẵn sàng (tránh vào trận khi xe chưa xuất hiện -> chỉ thấy mình)
         if (LayXeCuaMinh() != null) return true;
-
         return troi >= thoiGianToiDaChoXe;
     }
 
@@ -1155,7 +1174,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (chuNutStartRaceCache != null) chuNutStartRaceCache.text = "LOADING...";
     }
 
-    // Gọi mỗi frame nhưng gần như không tốn gì: chỉ chạy tới lúc scene ổn định 1 lần
     private void CapNhatNutBatDau()
     {
         if (daOnDinhScene || daBatDauDua || dangDemBatDau) return;
@@ -1164,53 +1182,68 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         daOnDinhScene = true;
         if (nutStartRaceCache != null && !banThanDaBam) nutStartRaceCache.interactable = true;
         if (chuNutStartRaceCache != null && !banThanDaBam) chuNutStartRaceCache.text = "START RACE";
-        ssCuoi = tongCuoi = -1;       // buộc dựng lại chữ trạng thái sẵn sàng
     }
 
-    // mocServer > 0: đếm theo giờ Photon (nhiều người). mocServer <= 0: đếm theo giayLocal (1 người)
-    private void BatDauDemNguoc(double mocServer, float giayLocal)
+    private void BatDauDemNguoc(long serverStartTimeMs, float giayLocal)
     {
         if (daBatDauDua || dangDemBatDau) return;
         dangDemBatDau = true;
-
-        if (tutorialPanelObject != null) tutorialPanelObject.SetActive(false);
+        AnTatCaPanel();
         if (readyStatusText != null) readyStatusText.gameObject.SetActive(false);
-
         if (coroutineDemNguoc != null) StopCoroutine(coroutineDemNguoc);
-        coroutineDemNguoc = StartCoroutine(ChayDemNguocBatDau(mocServer, giayLocal));
+        coroutineDemNguoc = StartCoroutine(ChayDemNguocBatDau(serverStartTimeMs, giayLocal));
     }
 
-    private IEnumerator ChayDemNguocBatDau(double mocServer, float giayLocal)
+    private IEnumerator ChayDemNguocBatDau(long serverStartTimeMs, float giayLocal)
     {
         TaoChuDemNguoc();
 
-        float ketThucLocal = Time.unscaledTime + giayLocal;
-        // Chốt chặn an toàn: lỡ mất mạng giữa chừng thì không kẹt vĩnh viễn
-        float hanChot = Time.unscaledTime + Mathf.Max(giayLocal, demNguocBatDauNhieuNguoi) + 5f;
-        int soCuoi = -1;
+        float thoiGianCho = Mathf.Max(0.5f, giayLocal);
+        long nowServer = ClockSync.ServerNow();
+        long endTimeMs = serverStartTimeMs > 0
+            ? serverStartTimeMs + (long)(thoiGianCho * 1000f)
+            : nowServer + (long)(thoiGianCho * 1000f);
 
-        while (Time.unscaledTime < hanChot)
+        long maxAllowedEndMs = nowServer + (long)((thoiGianCho + 2f) * 1000f);
+        if (endTimeMs > maxAllowedEndMs)
+            endTimeMs = maxAllowedEndMs;
+
+        float deadlineUnscaled = Time.unscaledTime + thoiGianCho + 1.5f;
+        int lastSecond = -1;
+
+        while (Time.unscaledTime < deadlineUnscaled)
         {
-            float conLai = mocServer > 0.0
-                ? (float)(mocServer - PhotonNetwork.Time)
-                : ketThucLocal - Time.unscaledTime;
-            if (conLai <= 0f) break;
+            long currentServer = ClockSync.ServerNow();
+            long remainingMs = endTimeMs - currentServer;
+            if (remainingMs <= 0)
+                break;
 
-            int so = Mathf.CeilToInt(conLai);
-            if (so != soCuoi)
+            int second = Mathf.Max(1, Mathf.CeilToInt(remainingMs / 1000f));
+            if (second != lastSecond)
             {
-                soCuoi = so;
-                HienChuDemNguoc(so.ToString(), new Color(1f, 0.85f, 0.2f));
+                lastSecond = second;
+                HienChuDemNguoc(second.ToString(), new Color(1f, 0.85f, 0.2f));
             }
+
             yield return null;
         }
 
-        BatDauDua();                                   // mở khóa xe + đồng hồ
+        MoKhoaVaChayNgay();
         HienChuDemNguoc("GO!", new Color(0.3f, 0.95f, 0.5f));
-        yield return new WaitForSecondsRealtime(0.8f);
-
+        yield return new WaitForSecondsRealtime(0.6f);
         AnChuDemNguoc();
-        coroutineDemNguoc = null;
+    }
+
+    private void MoKhoaVaChayNgay()
+    {
+        AnChuDemNguoc();
+        dangDemBatDau = false;
+        isPaused = false;
+        Time.timeScale = 1f;
+        if (tutorialPanelObject != null)
+            tutorialPanelObject.SetActive(false);
+        AnTatCaPanel();
+        BatDauDua();
     }
 
     private void TaoChuDemNguoc()
@@ -1242,7 +1275,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (chuDemNguoc != null) chuDemNguoc.gameObject.SetActive(false);
     }
 
-    // Vừa xuất phát: bỏ qua thắng / chạm nước một lúc (xe còn đang "ổn định" vật lý)
     private bool DangTrongThoiGianBaoVe()
     {
         return daBatDauDua && Time.time - thoiDiemBatDauDua < thoiGianBaoVeSauKhiBatDau;
@@ -1251,6 +1283,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private void BatDauDua()
     {
         if (daBatDauDua) return;
+        XacDinhCheDo();
         daBatDauDua = true;
         dangDemBatDau = false;
         thoiDiemBatDauDua = Time.time;
@@ -1258,73 +1291,237 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Time.timeScale = 1f;
         isPaused = false;
 
-        if (tutorialPanelObject != null) tutorialPanelObject.SetActive(false);
+        AnTatCaPanel();
         if (readyStatusText != null) readyStatusText.gameObject.SetActive(false);
         if (timeGameObject != null) timeGameObject.SetActive(true);
+        Debug.LogWarning($"[GameManager] BatDauDua multi={cheDoNhieuNguoi} room='{LauncherArgs.Room}'");
+        if (!cheDoNhieuNguoi)
+            MatchHistorySystem.BatDauTranMoi();
+
+        if (cheDoNhieuNguoi)
+            StartCoroutine(BatDauMangSauKhiLayRoomState());
 
         BatNhacNen();
         HienThiThoiGianGame();
     }
-
-    public override void OnPlayerPropertiesUpdate(Player targetPlayer, Hashtable changedProps)
+    private IEnumerator BatDauMangSauKhiLayRoomState()
     {
-        if (!cheDoNhieuNguoi || changedProps == null) return;
+        TcpGameplaySync sync = LaySync();
+        if (sync == null) yield break;
 
-        if (!daBatDauDua && changedProps.ContainsKey(KEY_READY))
-            KiemTraSanSang();
+        var t = ServerClient.CallAsync(new Req { command = "ROOM_STATE" });
+        float han = Time.unscaledTime + 3f;
+        while (!t.IsCompleted && Time.unscaledTime < han) yield return null;
 
-        if (changedProps.ContainsKey(KEY_ELIMINATED))
-            KiemTraNguoiSotLaiCuoiCung();
+        if (t.IsCompleted && !t.IsFaulted && !t.IsCanceled && t.Result != null && t.Result.success)
+            sync.ConfigureRoomState(t.Result);
+
+        sync.BeginRaceNetworking();
     }
 
-    public override void OnPlayerEnteredRoom(Player newPlayer)
+    // Báo READY lên server, có thử lại; thất bại hẳn thì trả nút về để người chơi bấm lại
+    private IEnumerator SendRaceReadyWhenSceneIsStable()
     {
-        if (!daBatDauDua)
+        while (!SanSangDeBatDau()) yield return null;
+
+        for (int lan = 0; lan < 4 && !daBatDauDua && !dangDemBatDau; lan++)
         {
-            XacDinhCheDo();
-            KiemTraSanSang();
+            if (!ServerClient.Ready)
+            {
+                var connectTask = ServerClient.ConnectAsync();
+                float hanKetNoi = Time.unscaledTime + 5f;
+                while (!connectTask.IsCompleted && Time.unscaledTime < hanKetNoi) yield return null;
+            }
+
+            if (ServerClient.Ready)
+            {
+                var readyTask = ServerClient.CallAsync(new Req { command = "READY", isReady = true });
+                float hanReady = Time.unscaledTime + 4f;
+                while (!readyTask.IsCompleted && Time.unscaledTime < hanReady) yield return null;
+
+                if (readyTask.IsCompleted && !readyTask.IsFaulted && !readyTask.IsCanceled &&
+    readyTask.Result != null)
+                {
+                    bool daVaoDua = readyTask.Result.message != null &&
+                        readyTask.Result.message.IndexOf("not loading", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (readyTask.Result.success || daVaoDua)
+                    {
+                        raceReadyReported = true;
+                        yield break;
+                    }
+                }
+            }
+
+            yield return new WaitForSecondsRealtime(1f);
+        }
+
+        if (!daBatDauDua && !dangDemBatDau)
+        {
+            banThanDaBam = false;
+            raceReadyReported = false;
+            if (nutStartRaceCache != null) nutStartRaceCache.interactable = true;
+            if (chuNutStartRaceCache != null) chuNutStartRaceCache.text = "START RACE";
+            HienTrangThaiCho("CONNECTION PROBLEM - PRESS START RACE AGAIN");
         }
     }
 
-    public override void OnPlayerLeftRoom(Player otherPlayer)
+    private IEnumerator PollTrangThaiPhong()
     {
-        if (otherPlayer != null) dsActorDaSanSang.Remove(otherPlayer.ActorNumber);
+        float tatCaSanSangTu = -1f;
+        while (!daBatDauDua && !dangDemBatDau)
+        {
+            if (cheDoNhieuNguoi && ServerClient.Ready)
+            {
+                var t = ServerClient.CallAsync(new Req { command = "ROOM_STATE" });
+                float han = Time.unscaledTime + 3f;
+                while (!t.IsCompleted && Time.unscaledTime < han) yield return null;
 
-        if (!daBatDauDua)
-        {
-            XacDinhCheDo();
-            KiemTraSanSang();
-        }
-        else if (cheDoNhieuNguoi)
-        {
-            KiemTraNguoiSotLaiCuoiCung(true);
-            if (dangXemTran) LamMoiMucTieuXem();   // người đang xem rời phòng -> tự chuyển mục tiêu
+                if (t.IsCompleted && !t.IsFaulted && !t.IsCanceled && t.Result != null && t.Result.success)
+                {
+                    TcpGameplaySync.UpdateReadyCounts(t.Result);
+                    CapNhatSoNguoiSanSangUI();
+                    
+
+                    // Dự phòng: ai cũng sẵn sàng >3s mà chưa nhận event START thì tự đếm ngược
+                    bool tatCa = TcpGameplaySync.SoNguoiTrongPhong >= 2 &&
+                                 TcpGameplaySync.SoNguoiSanSang >= TcpGameplaySync.SoNguoiTrongPhong;
+                    if (tatCa)
+                    {
+                        if (tatCaSanSangTu < 0f) tatCaSanSangTu = Time.unscaledTime;
+                        else if (Time.unscaledTime - tatCaSanSangTu > 3f && !raceStartScheduled)
+                        {
+                            
+                            NhanLenhBatDauDua(null);
+                        }
+                    }
+                    else tatCaSanSangTu = -1f;
+                }
+            }
+            yield return new WaitForSecondsRealtime(1f);
         }
     }
 
-    // MasterClient rời phòng giữa chừng / chuyển quyền
-    public override void OnMasterClientSwitched(Player newMasterClient)
+    private async System.Threading.Tasks.Task EnsureRoomStreamAsync()
     {
-        if (!cheDoNhieuNguoi) return;
-
-        if (!daBatDauDua)
+        try
         {
-            KiemTraSanSang();      // master mới sẽ phát lệnh bắt đầu nếu đã đủ Ready
+            await NetClient.GetOrCreate().StartRoomStreamAsync();
+        }
+        catch (Exception ex)
+        {
+            if (this != null)
+                Debug.LogWarning("[GameManager] Room start stream could not connect: " + ex.GetType().Name);
+        }
+    }
+
+    private void ProcessRaceRoomEvents()
+    {
+        if (!cheDoNhieuNguoi || daBatDauDua)
+            return;
+
+        NetClient netClient = NetClient.GetOrCreate();
+        while (netClient.TryDequeueRoomEvent(out Resp push))
+        {
+            if (push == null)
+                continue;
+            TcpGameplaySync.UpdateReadyCounts(push);
+            CapNhatSoNguoiSanSangUI();
+
+            string ev = push.@event ?? "";
+
+            if (ev == "RACE_CANCELLED")
+            {
+                CancelRaceStartAndReturnToLobby();
+                return;
+            }
+
+            if (LaSuKienBatDauDua(ev))
+            {
+                NhanLenhBatDauDua(push);
+                continue;
+            }
+
+            
+        }
+    }
+
+    // Server báo "tất cả đã sẵn sàng, bắt đầu đua".
+    // Tên event chưa chắc nên nhận nhiều tên; xem Console để biết tên thật rồi sửa cho chính xác.
+    private static bool LaSuKienBatDauDua(string ev)
+    {
+        if (string.IsNullOrEmpty(ev)) return false;
+        if (ev.IndexOf("CANCEL", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+        return ev.IndexOf("START", StringComparison.OrdinalIgnoreCase) >= 0 &&
+               (ev.IndexOf("RACE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                ev.IndexOf("GAME", StringComparison.OrdinalIgnoreCase) >= 0);
+    }
+
+    private void NhanLenhBatDauDua(Resp push)
+    {
+        if (raceStartScheduled || dangDemBatDau || daBatDauDua) return;
+        raceStartScheduled = true;
+
+        long startAt = push != null ? push.startAtServerMs : 0;
+        long baseMs = startAt > 0
+            ? startAt - (long)(demNguocBatDauNhieuNguoi * 1000f)
+            : ClockSync.ServerNow();
+        BatDauDemNguoc(baseMs, demNguocBatDauNhieuNguoi);
+    }
+
+    private void ManageRaceStartConnection()
+    {
+        if (!cheDoNhieuNguoi || !raceReadyReported || raceStartScheduled ||
+            daBatDauDua || raceStartFailureHandled)
+            return;
+
+        NetClient netClient = NetClient.GetOrCreate();
+        bool connected = ServerClient.Ready && netClient.IsRoomStreamConnected;
+        if (connected)
+        {
+            roomStreamLostSince = -1f;
             return;
         }
 
-        // Người thắng đã được ghi trên Room property trước đó mà máy này chưa công bố
-        if (!daCongBoThang && DocNguoiThangTuPhong(out int actor, out bool conLai))
+        if (roomStreamLostSince < 0f)
+            roomStreamLostSince = Time.unscaledTime;
+
+        if (!roomStreamReconnectPending && Time.unscaledTime >= nextRoomStreamReconnectAt)
         {
-            CongBoNguoiThang(actor, conLai);
-            return;
+            roomStreamReconnectPending = true;
+            nextRoomStreamReconnectAt = Time.unscaledTime + 2f;
+            _ = ReconnectRoomStreamAsync();
         }
+    }
 
-        // Yêu cầu thắng của mình có thể đã mất cùng master cũ: gửi lại
-        if (daDuyetThang && !daCongBoThang)
-            GuiYeuCauThang(yeuCauConLai, true);
+    private async System.Threading.Tasks.Task ReconnectRoomStreamAsync()
+    {
+        try
+        {
+            await NetClient.GetOrCreate().StartRoomStreamAsync();
+        }
+        catch (Exception ex)
+        {
+            if (this != null)
+                Debug.LogWarning("[GameManager] Room stream reconnect failed: " + ex.GetType().Name);
+        }
+        finally
+        {
+            if (this != null)
+                roomStreamReconnectPending = false;
+        }
+    }
 
-        KiemTraNguoiSotLaiCuoiCung(true);
+    private void CancelRaceStartAndReturnToLobby()
+    {
+        if (coroutineDemNguoc != null)
+        {
+            StopCoroutine(coroutineDemNguoc);
+            coroutineDemNguoc = null;
+        }
+        raceStartScheduled = false;
+        raceReadyReported = false;
+        string sceneLobby = string.IsNullOrEmpty(tenSceneLobbyNhieuNguoi) ? SceneNames.Lobby : tenSceneLobbyNhieuNguoi;
+        SceneManager.LoadScene(sceneLobby);
     }
 
     private void BatNhacNen()
@@ -1353,9 +1550,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
     }
 
-    // =========================================================================
-    // TẮT / BẬT NHẠC
-    // =========================================================================
     private static Sprite TaoSpriteLoa(bool bat)
     {
         const int S = 64;
@@ -1452,20 +1646,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             EventSystem.current.SetSelectedGameObject(null);
     }
 
-    private static string LayTenNguoiChoi(Player p)
-    {
-        if (p == null) return "Player";
-        return string.IsNullOrEmpty(p.NickName) ? $"Player #{p.ActorNumber}" : p.NickName;
-    }
-
-    private static bool DaBiLoai(Player p)
-    {
-        return p != null && p.CustomProperties.TryGetValue(KEY_ELIMINATED, out object v) && v is bool b && b;
-    }
-
-    // =========================================================================
-    // XE CỦA MÌNH
-    // =========================================================================
     private XuLyVaChamChoXe LayXeCuaMinh()
     {
         if (xeCuaMinhCache != null) return xeCuaMinhCache;
@@ -1474,7 +1654,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         foreach (var xe in FindObjectsByType<XuLyVaChamChoXe>(FindObjectsSortMode.None))
         {
-            if (!PhotonNetwork.IsConnected || xe.photonView == null || xe.photonView.IsMine)
+            scooter controller = xe.GetComponentInParent<scooter>();
+            if (controller == null || !controller.IsRemoteControlled)
             {
                 xeCuaMinhCache = xe;
                 break;
@@ -1494,9 +1675,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         return scooterCuaMinh;
     }
 
-    // =========================================================================
-    // CAMERA XEM TRẬN
-    // =========================================================================
     private void CapNhatCameraXemTran()
     {
         if (camXem == null) camXem = LayMainCam();
@@ -1508,7 +1686,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             else if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.LeftArrow)) ChuyenXeXem(-1);
         }
 
-        // Định kỳ kiểm tra mục tiêu còn hợp lệ (bị loại / rời phòng / bị hủy) - không quét mỗi frame
         if (Time.unscaledTime >= thoiDiemQuetXeTiepTheo)
         {
             thoiDiemQuetXeTiepTheo = Time.unscaledTime + 0.5f;
@@ -1561,6 +1738,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
     }
 
+    // Đang xem trận: xem người thắng vài giây rồi mới hiện bảng kết quả (giống Photon)
     private IEnumerator XemNguoiThangRoiHienKetQua(string lyDo)
     {
         dangChoKetQua = true;
@@ -1575,9 +1753,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         HienKetQuaThua(lyDo, true);
     }
 
-    // =========================================================================
-    // XU
-    // =========================================================================
     private void KhoiTaoHienThiXu()
     {
         if (coinText != null) return;
@@ -1618,7 +1793,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         return tenObj.Contains("total") || tenObj.Contains("tong") || tenObj.Contains("balance");
     }
 
-    // Danh sách text "tổng xu" của mỗi panel được cache, không GetComponentsInChildren lặp lại
     private void CapNhatTextTongXuTrongPanel(GameObject panel, int tongXu)
     {
         if (panel == null) return;
@@ -1641,9 +1815,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             if (arr[i] != null && arr[i].text != s) arr[i].text = s;
     }
 
-    // =========================================================================
-    // BANNER & HIỆU ỨNG MÀN HÌNH
-    // =========================================================================
     private void HienThongBaoSuKien(string noiDung, Color mau, float thoiGian = 2f)
     {
         if (CoBangDangMo()) return;
@@ -1694,7 +1865,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         coroutineSuKien = null;
     }
 
-    // Popup +/-s dùng pool, không tạo/hủy GameObject mỗi lần
     private void HienPopupThoiGian(string noiDung, Color mau)
     {
         Canvas canvas = LayCanvasChinh();
@@ -1860,13 +2030,16 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         r.sizeDelta = new Vector2(600f, 70f);
         t.text = $"+{xuNhanDuoc} COINS";
     }
-
-    // =========================================================================
-    // UPDATE
-    // =========================================================================
+    private void LateUpdate()
+    {
+        if (dangXemTran && !dangQuanhXe)
+            CapNhatCameraXemTran();
+    }
     private void Update()
     {
-        // Theo dõi bật/tắt chat: sau mỗi lần đổi trạng thái, khóa phím thêm 0.3s để không lọt phím Enter
+        ProcessRaceRoomEvents();
+        ManageRaceStartConnection();
+
         bool dangChat = MultiplayerAllInOne.DangGoChat;
         if (dangChat != chatTruoc)
         {
@@ -1877,16 +2050,15 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         CapNhatNutBatDau();
 
-        // Bảo vệ TutorialPanel: nếu chưa bắt đầu đua thì tuyệt đối không cho script cũ nào tắt mất TutorialPanel
-        // (trừ lúc đang đếm ngược 3-2-1: bảng hướng dẫn đã được ẩn có chủ đích)
-        if (!daBatDauDua && !dangDemBatDau && !ketThucGame && !winGame && tutorialPanelObject != null && !tutorialPanelObject.activeSelf)
+        if (!daBatDauDua && !dangDemBatDau && !ketThucGame && !winGame && !isPaused &&
+            tutorialPanelObject != null && !tutorialPanelObject.activeSelf)
         {
-            tutorialPanelObject.SetActive(true);
+            HienThiMotPanel(tutorialPanelObject);
             tutorialPanelObject.transform.SetAsLastSibling();
             MoKhoaChuot();
         }
 
-        // Bắt đầu trận bằng phím (mặc định F2). Enter dành cho chat nên không dùng nữa
+        // Phím bắt đầu = bấm nút START RACE (phải qua luồng sẵn sàng, không được chạy thẳng)
         if (!khoaBanPhim &&
             !daBatDauDua && tutorialPanelObject != null &&
             tutorialPanelObject.activeInHierarchy &&
@@ -1895,6 +2067,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             BatDauGame();
         }
 
+        // Chưa kết thúc thì không được để bảng kết quả hiện (như Photon).
+        // KHÔNG ẩn bảng "bị loại" / menu tạm dừng ở đây.
         if (!ketThucGame && !winGame)
         {
             if (resultPanelObject != null && resultPanelObject.activeSelf) resultPanelObject.SetActive(false);
@@ -1912,17 +2086,17 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         CapNhatHudThoiGian();
 
-        // Các việc nhẹ nhưng không cần mỗi frame: gom vào 1 nhịp 0.5 giây
         if (unscaledNow >= thoiDiemKiemTraPanel)
         {
             thoiDiemKiemTraPanel = unscaledNow + 0.5f;
 
-            // Chỉ quét lại toàn scene khi EventSystem thật sự mất (không quét định kỳ)
             if (EventSystem.current == null || !EventSystem.current.isActiveAndEnabled)
                 DamBaoEventSystemDuyNhat();
 
             if (nutNhac != null) DatCuoi(nutNhac.transform);
-            if (!daBatDauDua && cheDoNhieuNguoi) KiemTraSanSang();   // chỉ multiplayer mới đụng Photon
+            if (!daBatDauDua && !dangDemBatDau) XacDinhCheDo();   // số người đổi thì đổi chế độ
+            if (!daBatDauDua && !dangDemBatDau) CapNhatSoNguoiSanSangUI();
+            if (!daBatDauDua) KiemTraSanSang();
 
             if (bannerRoot != null && bannerRoot.activeSelf && CoBangDangMo()) AnBanner();
         }
@@ -1956,14 +2130,11 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
 
         if (dangXemTran)
-        {
-            CapNhatCameraXemTran();
-            return;
-        }
+            return;   // camera xem trận chạy trong LateUpdate
 
-        bool dangDua = daBatDauDua && !daBiLoai && !ketThucGame && !winGame;
+        // Đã về đích và đang chờ server xác nhận: dừng đồng hồ để không bị loại oan
+        bool dangDua = daBatDauDua && !daBiLoai && !ketThucGame && !winGame && !choXacNhanThang;
 
-        // Nhiều người: mở menu (ESC) KHÔNG được dừng đồng hồ, vì xe vẫn chạy và người khác vẫn đua
         if (dangDua && (!isPaused || cheDoNhieuNguoi))
         {
             thoiGianChoPhepVeDich -= Time.deltaTime;
@@ -1978,9 +2149,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
     }
 
-    // =========================================================================
-    // SPRITE TỰ VẼ
-    // =========================================================================
     private static Sprite LaySpriteBoTron()
     {
         if (spriteBoTron != null) return spriteBoTron;
@@ -2039,9 +2207,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         return tmp;
     }
 
-    // =========================================================================
-    // HUD THỜI GIAN (THANH NGANG)
-    // =========================================================================
     private void AnThanhCu(GameObject go)
     {
         if (go == null) return;
@@ -2120,7 +2285,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         hudRoot.SetActive(timeGameObject == null || timeGameObject.activeInHierarchy);
     }
 
-    // Chỉ chạm vào UI khi giá trị thật sự đổi: không tạo chuỗi / không đổi màu, scale, anchor mỗi frame
     private void CapNhatHudThoiGian()
     {
         if (!hudDaTao || hudRoot == null) return;
@@ -2200,8 +2364,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     }
 
     // =========================================================================
-    // CHECKPOINT, NƯỚC & XỬ LÝ THẮNG / THUA
-    // (mỗi người chỉ xử lý checkpoint / nước của chính mình - không đồng bộ qua mạng)
+    // CHECKPOINT, NƯỚC
     // =========================================================================
     public void QuaCheckPoint()
     {
@@ -2222,9 +2385,56 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     public void QuaCheckPoint(Collider other)
     {
+        if (other == null || !other.gameObject.activeSelf || !daBatDauDua || ketThucGame || winGame || daBiLoai)
+            return;
+
+        // Nhiều người: báo server ở nền (không chờ)
+        if (cheDoNhieuNguoi)
+        {
+            int idx = TimChiSoCheckpoint(other.transform) + 1;   // server đếm từ 1
+            if (idx > 0) StartCoroutine(GuiCheckpointLenServer(idx));
+        }
+
+        // Ăn ngay trên máy mình
+        other.gameObject.SetActive(false);
         QuaCheckPoint();
     }
 
+    private static int CompareCheckpoints(GameObject a, GameObject b)
+    {
+        int byIndex = GetCheckpointIndex(a.name).CompareTo(GetCheckpointIndex(b.name));
+        if (byIndex != 0) return byIndex;
+        int byName = string.CompareOrdinal(a.name, b.name);
+        if (byName != 0) return byName;
+        int byX = a.transform.position.x.CompareTo(b.transform.position.x);
+        return byX != 0 ? byX : a.transform.position.z.CompareTo(b.transform.position.z);
+    }
+
+    private static int GetCheckpointIndex(string name)
+    {
+        int open = name.LastIndexOf('(');
+        if (open >= 0 && name.EndsWith(")", StringComparison.Ordinal) &&
+            int.TryParse(name.Substring(open + 1, name.Length - open - 2), out int index))
+            return index;
+        return 0;
+    }
+
+    private void OnServerCheckpointCollected(int index)
+    {
+        if (!cheDoNhieuNguoi || danhSachDongXu == null) return;
+
+        int i = index - 1;   // server đếm từ 1, mảng đếm từ 0
+        if (i < 0 || i >= danhSachDongXu.Length) return;
+
+        GameObject cp = danhSachDongXu[i];
+        if (cp != null && cp.activeSelf) cp.SetActive(false);
+    }
+    private TcpGameplaySync syncCache;
+    private TcpGameplaySync LaySync()
+    {
+        if (syncCache == null) syncCache = FindFirstObjectByType<TcpGameplaySync>();
+        return syncCache;
+    }
     public void ChamNuoc()
     {
         if (!daBatDauDua || ketThucGame || winGame || daBiLoai || DangTrongThoiGianBaoVe()) return;
@@ -2245,169 +2455,282 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         VeDichThanhCong();
     }
 
-    // Giữ nguyên chữ ký cũ (script khác / SendMessage vẫn gọi được)
+    // =========================================================================
+    // VỀ ĐÍCH / THẮNG / BỊ LOẠI
+    // Photon: về đích -> xin MasterClient xác nhận 1 người thắng.
+    // TCP:    về đích -> gửi lên server, server chốt người thắng và push GAME_RESULT cho mọi máy.
+    // =========================================================================
     public void VeDichThanhCong()
     {
-        // Chưa bắt đầu đua hoặc xe vừa xuất hiện (còn đang ổn định vật lý): bỏ qua, tránh hiện bảng thắng nhầm
-        if (!daBatDauDua || DangTrongThoiGianBaoVe())
-        {
-            Debug.LogWarning($"[GameManager] Bỏ qua chạm đích quá sớm (daBatDauDua={daBatDauDua}, " +
-                             $"{(daBatDauDua ? Time.time - thoiDiemBatDauDua : 0f):F2}s sau khi bắt đầu).");
-            return;
-        }
+        if (!daBatDauDua || DangTrongThoiGianBaoVe()) return;
+        if (ketThucGame || winGame || daBiLoai || daCoNguoiThang) return;
 
-        // Solo: tự xử lý thắng, không cần Photon
-        if (!cheDoNhieuNguoi || !PhotonNetwork.InRoom)
+        // Solo: tự xử lý thắng
+        if (!cheDoNhieuNguoi)
         {
             XuLyThang(false);
             return;
         }
 
-        // Multiplayer: xin MasterClient xác nhận để chỉ có đúng 1 người thắng
-        GuiYeuCauThang(false);
+        // Nhiều người: báo server (chỉ 1 lần), chờ server công bố người thắng
+        if (daGuiYeuCauThang) return;
+        daGuiYeuCauThang = true;
+        choXacNhanThang = true;
+        StartCoroutine(GuiSuKienLenServer(GAME_EVENT_FINISH, true));
     }
 
-    // ---------- Xác nhận người thắng duy nhất (multiplayer) ----------
-    private void GuiYeuCauThang(bool conLaiCuoiCung, bool epGui = false)
+    // Gửi sự kiện lên server, thử lại tối đa 4 lần (không spam từng frame)
+    private IEnumerator GuiSuKienLenServer(string loai, bool laVeDich)
     {
-        if (!cheDoNhieuNguoi || !PhotonNetwork.InRoom) return;
-        if (!epGui && daDuyetThang) return;
-        if (ketThucGame || winGame || daBiLoai || daCoNguoiThang || daCongBoThang) return;
-        if (!daBatDauDua) return;
-
-        daDuyetThang = true;
-        yeuCauConLai = conLaiCuoiCung;
-        int actor = PhotonNetwork.LocalPlayer.ActorNumber;
-
-        if (PhotonNetwork.IsMasterClient)
+        for (int lan = 0; lan < 4; lan++)
         {
-            MasterXacNhanThang(actor, conLaiCuoiCung);
+            if (serverResultHandled || coKetQua) yield break;
+            TcpGameplaySync sync = LaySync();
+            if (sync != null)
+            {
+                var task = sync.SendGameEventAsync(new Req { command = "GAME_EVENT", gameEventType = loai });
+                float han = Time.unscaledTime + 4f;
+                while (!task.IsCompleted && Time.unscaledTime < han) yield return null;
+
+                if (task.IsCompleted && !task.IsFaulted && !task.IsCanceled &&
+                    task.Result != null && task.Result.success)
+                    yield break;
+            }
+
+            yield return new WaitForSecondsRealtime(1f);
         }
-        else
+
+        // Thất bại hẳn: nếu là về đích thì cho gửi lại lần sau và mở lại đồng hồ
+        if (laVeDich && !serverResultHandled && !coKetQua)
         {
-            PhotonNetwork.RaiseEvent(
-                EVENT_YEU_CAU_THANG,
-                new object[] { actor, conLaiCuoiCung },
-                new RaiseEventOptions { Receivers = ReceiverGroup.MasterClient },
-                SendOptions.SendReliable);
+            daGuiYeuCauThang = false;
+            choXacNhanThang = false;
         }
     }
+    private readonly HashSet<int> daGuiCheckpoint = new HashSet<int>();
 
-    private bool DocNguoiThangTuPhong(out int actor, out bool conLai)
+    // Tìm đồng xu vừa chạm nằm ở vị trí thứ mấy trong danhSachDongXu (đã sort)
+    private int TimChiSoCheckpoint(Transform t)
     {
-        actor = -1;
-        conLai = false;
-        if (!PhotonNetwork.InRoom) return false;
-
-        Hashtable props = PhotonNetwork.CurrentRoom.CustomProperties;
-        if (!props.TryGetValue(KEY_WINNER, out object w) || w == null) return false;
-
-        actor = System.Convert.ToInt32(w);
-        conLai = props.TryGetValue(KEY_WIN_LAST, out object l) && l is bool b && b;
-        return true;
+        if (danhSachDongXu == null) return -1;
+        for (; t != null; t = t.parent)
+            for (int i = 0; i < danhSachDongXu.Length; i++)
+                if (danhSachDongXu[i] != null && danhSachDongXu[i].transform == t) return i;
+        return -1;
     }
 
-    // Chỉ MasterClient gọi. Người đến sau bị từ chối vì Room property đã có người thắng.
-    private void MasterXacNhanThang(int actor, bool conLai)
+    // Báo server "tôi vừa ăn checkpoint số idx"; mỗi checkpoint chỉ gửi 1 lần
+    private IEnumerator GuiCheckpointLenServer(int idx)
     {
-        if (!PhotonNetwork.IsMasterClient || !PhotonNetwork.InRoom) return;
+        if (!daGuiCheckpoint.Add(idx)) yield break;
 
-        if (DocNguoiThangTuPhong(out int daCo, out bool daCoConLai))
+        TcpGameplaySync sync = LaySync();
+        if (sync == null) { daGuiCheckpoint.Remove(idx); yield break; }
+
+        var task = sync.SendGameEventAsync(new Req
         {
-            CongBoNguoiThang(daCo, daCoConLai);   // bảo đảm master cũng đồng bộ
-            return;
-        }
-
-        Player p = PhotonNetwork.CurrentRoom.GetPlayer(actor);
-        if (p == null || DaBiLoai(p)) return;     // đã rời phòng / đã bị loại
-
-        PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable
-        {
-            { KEY_WINNER, actor },
-            { KEY_WIN_LAST, conLai }
+            command = "GAME_EVENT",
+            gameEventType = "CHECKPOINT",
+            checkpointIndex = idx
         });
+        float han = Time.unscaledTime + 4f;
+        while (!task.IsCompleted && Time.unscaledTime < han) yield return null;
 
-        CongBoNguoiThang(actor, conLai);          // idempotent, tránh phụ thuộc thứ tự callback
+        bool ok = task.IsCompleted && !task.IsFaulted && !task.IsCanceled &&
+                  task.Result != null && task.Result.success;
+        if (!ok) daGuiCheckpoint.Remove(idx);   // lỗi mạng thì cho gửi lại
     }
-
-    public override void OnRoomPropertiesUpdate(Hashtable propertiesThatChanged)
+    private void OnServerGameResult(Resp result)
     {
-        if (!cheDoNhieuNguoi || propertiesThatChanged == null) return;
-        if (!propertiesThatChanged.ContainsKey(KEY_WINNER)) return;
+        if (!cheDoNhieuNguoi || result == null || serverResultHandled || coKetQua) return;
+        if (!daBatDauDua) return;       // kết quả sót từ ván trước: bỏ qua (giống Photon)
 
-        if (DocNguoiThangTuPhong(out int actor, out bool conLai))
-            CongBoNguoiThang(actor, conLai);
-    }
+        serverResultHandled = true;
+        choXacNhanThang = false;
 
-    // Mọi máy nhận cùng 1 kết quả: người thắng nhận thưởng, người khác hiện kết quả thua
-    private void CongBoNguoiThang(int winnerActor, bool conLaiCuoiCung)
-    {
-        if (daCongBoThang) return;
-        if (!daBatDauDua)
+        GameEventDto gameEvent = result.gameEvent;
+        string winnerUsername = gameEvent != null ? gameEvent.username : result.winnerUsername;
+        int winnerUserId = gameEvent != null ? gameEvent.userId : result.winnerUserId;
+        int winnerSlot = gameEvent != null ? gameEvent.winnerSlot : result.winnerSlot;
+        bool byLastStanding = gameEvent != null ? gameEvent.byLastStanding : result.byLastStanding;
+        int rewards = gameEvent != null ? gameEvent.rewards : result.rewards;
+        int coins = gameEvent != null ? gameEvent.coins : result.coins;
+        string resultMessage = gameEvent != null ? gameEvent.resultMessage : result.resultMessage;
+
+        // Không ai về đích
+        if (winnerSlot < 0 || winnerUserId == 0)
         {
-            // Thường là Room property "người thắng" còn sót từ ván trước: không được hiện bảng kết thúc
-            Debug.LogWarning("[GameManager] Bỏ qua thông báo người thắng khi đua chưa bắt đầu (actor " + winnerActor + ")");
+            daCoNguoiThang = true;
+            if (!daBiLoai) MatchHistorySystem.LuuKetQuaTran(false, 0);   // người bị loại đã lưu rồi, không lưu trùng
+            HienKetQuaThua("NOBODY FINISHED IN TIME!", true);
             return;
         }
-        daCongBoThang = true;
-        actorNguoiThang = winnerActor;
 
-        if (PhotonNetwork.InRoom && winnerActor == PhotonNetwork.LocalPlayer.ActorNumber)
+        // Mình thắng: nhận thưởng đúng 1 lần
+        if (string.Equals(winnerUsername, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
         {
-            XuLyThang(conLaiCuoiCung);            // thưởng đúng 1 lần (daNhanThuongTranNay)
+            XuLyThang(byLastStanding, coins, rewards);
             return;
         }
 
+        // Người khác thắng
         daCoNguoiThang = true;
-        if (ketThucGame || winGame) return;
+        if (!daBiLoai) MatchHistorySystem.LuuKetQuaTran(false, 0);
+        SetWinnerSpectatorTarget(winnerUserId, winnerUsername);
 
-        string tenThang = "ANOTHER PLAYER";
-        if (PhotonNetwork.InRoom)
-        {
-            Player p = PhotonNetwork.CurrentRoom.GetPlayer(winnerActor);
-            if (p != null) tenThang = LayTenNguoiChoi(p).ToUpper();
-        }
+        string message = string.IsNullOrWhiteSpace(resultMessage)
+            ? (winnerUsername ?? "ANOTHER PLAYER").ToUpperInvariant() + " WON THE RACE!"
+            : resultMessage.ToUpperInvariant();
 
-        string lyDo = $"{tenThang} WON THE RACE!";
+        // Đang xem trận: xem người thắng rồi mới hiện kết quả. Đang đua: hiện kết quả thua ngay.
         if (dangXemTran && !dangChoKetQua)
-            StartCoroutine(XemNguoiThangRoiHienKetQua(lyDo));
-        else
-            HienKetQuaThua(lyDo, true);
+            StartCoroutine(XemNguoiThangRoiHienKetQua(message));
+        else if (!dangChoKetQua)
+            HienKetQuaThua(message, true);
     }
 
-    private void XuLyThang(bool thangVoiLyDoConLaiCuoiCung)
+    private void SetWinnerSpectatorTarget(int winnerUserId, string winnerUsername)
     {
-        if (!daBatDauDua || ketThucGame || winGame || daBiLoai || daCoNguoiThang) return;
+        actorNguoiThang = -1;
+
+        foreach (ScooterFusionSync s in FindObjectsByType<ScooterFusionSync>(FindObjectsSortMode.None))
+        {
+            if (s != null && !s.HasStateAuthority &&
+                string.Equals(s.NetUser.ToString(), winnerUsername, StringComparison.OrdinalIgnoreCase))
+            {
+                actorNguoiThang = s.transform.GetInstanceID();
+                return;
+            }
+        }
+
+        foreach (RemoteCarController remote in FindObjectsByType<RemoteCarController>(FindObjectsSortMode.None))
+        {
+            if (remote != null && remote.gameObject.name.StartsWith(
+                    "RemoteCar_" + winnerUserId + "_", StringComparison.Ordinal))
+            {
+                actorNguoiThang = remote.transform.GetInstanceID();
+                return;
+            }
+        }
+    }
+
+    private void OnServerPlayerEliminated(string username)
+    {
+        // Mình đã bị loại sẵn trên máy (xem XuLyBanThanBiLoai) thì hàm nội bộ tự bỏ qua
+        if (cheDoNhieuNguoi && string.Equals(username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
+            XuLyBanThanBiLoaiNoiBo();
+    }
+
+    private void OnServerPlayerDisconnected(string eventType, string username)
+    {
+        if (cheDoNhieuNguoi && !string.Equals(username, LauncherArgs.User, StringComparison.OrdinalIgnoreCase))
+            HienThongBaoSuKien((username ?? "PLAYER").ToUpperInvariant() + " LEFT THE RACE", Color.yellow, 3f);
+        if (cheDoNhieuNguoi && dangXemTran)
+            LamMoiMucTieuXem();
+    }
+
+    // gameManager.cs
+    private async void XuLyThang(
+        bool thangVoiLyDoConLaiCuoiCung,
+        int? serverCoins = null,
+        int? serverReward = null)
+    {
+        bool tuServer = serverReward.HasValue || serverCoins.HasValue;
+        if (!daBatDauDua || daCoNguoiThang) return;
+        if (!tuServer && (ketThucGame || winGame || daBiLoai)) return;
+
+        if (tuServer)
+        {
+            // Server là nguồn quyết định: dù máy mình lỡ hết giờ vẫn phải được tính thắng
+            daBiLoai = false;
+            dangXemTran = false;
+            if (thanhXem != null) thanhXem.SetActive(false);
+            if (eliminatePanelObject != null) eliminatePanelObject.SetActive(false);
+        }
 
         daCoNguoiThang = true;
+        choXacNhanThang = false;
         winGame = true;
         ketThucGame = true;
 
-        int xuNhan = cheDoNhieuNguoi ? thuongNguoiThang : thuongChoiSolo;
-        if (!daNhanThuongTranNay && xuNhan > 0)
-        {
-            daNhanThuongTranNay = true;
-            PlayerInventory.AddCoins(xuNhan);
-            CapNhatHienThiXu(true);
-        }
+        int xuNhan = cheDoNhieuNguoi
+            ? (serverReward.HasValue && serverReward.Value > 0 ? serverReward.Value : Math.Max(0, thuongNguoiThang))
+            : Math.Max(1, thuongChoiSolo > 0 ? thuongChoiSolo : 10);
 
         if (!nhacBiTat && hieuUngSource != null && amThanhWin != null)
             hieuUngSource.PlayOneShot(amThanhWin);
 
-        MatchHistorySystem.LuuKetQuaTran(true, xuNhan);
+        int coinsTruocKhiCong = PlayerInventory.GetCoins();
+        int xuDaXacNhan = xuNhan;
+
+        if (!daNhanThuongTranNay && xuNhan > 0)
+        {
+            daNhanThuongTranNay = true;
+            PlayerInventory.AddCoins(xuNhan);
+        }
+
+        if (cheDoNhieuNguoi && serverCoins.HasValue)
+        {
+            int coinsHienTai = PlayerInventory.GetCoins();
+            int coinsMongDoi = coinsTruocKhiCong + xuNhan;
+            if (serverCoins.Value >= coinsMongDoi)
+                PlayerInventory.ApplyServerCoins(serverCoins.Value);
+            else if (coinsHienTai < coinsMongDoi)
+                PlayerInventory.AddCoins(coinsMongDoi - coinsHienTai);
+            MatchHistorySystem.LuuKetQuaTranMultiDaXacNhan(xuNhan);
+        }
+        else if (!cheDoNhieuNguoi && LauncherArgs.HasLauncher)
+        {
+            int xacNhan = await MatchHistorySystem.LuuKetQuaTranAsync(xuNhan);
+            if (xacNhan > 0)
+                xuDaXacNhan = xacNhan;
+
+            try
+            {
+                Resp r = await ServerClient.CallAsync(new Req { command = "LAYKHO" });
+                if (r != null && r.success && r.inventory != null &&
+                    r.inventory.coins >= coinsTruocKhiCong + xuNhan)
+                    PlayerInventory.ApplyServerCoins(r.inventory.coins);
+            }
+            catch { }
+        }
+        else
+        {
+            MatchHistorySystem.LuuKetQuaTran(true, xuNhan);
+        }
+
+        CapNhatHienThiXu(true);
 
         string loiChucPhuDe;
         if (!cheDoNhieuNguoi) loiChucPhuDe = "YOU CROSSED THE FINISH LINE!";
         else if (thangVoiLyDoConLaiCuoiCung) loiChucPhuDe = "YOU ARE THE LAST RACER STANDING!";
         else loiChucPhuDe = "YOU REACHED THE FINISH LINE FIRST!";
 
-        HienBangKetQuaCuoi(true, xuNhan, loiChucPhuDe);
+        HienBangKetQuaCuoi(true, xuDaXacNhan, loiChucPhuDe);
     }
 
+    // Giống Photon: hết giờ là bị loại + vào xem trận NGAY trên máy mình, rồi báo server sau
+    // (không chờ server phản hồi: mất mạng cũng không kẹt, lỗi cũng không spam từng frame).
+    // TcpGameplaySync cũng gửi cờ eliminated qua gói trạng thái vì đọc gameManager.daBiLoai.
     private void XuLyBanThanBiLoai()
+    {
+        if (!cheDoNhieuNguoi)
+        {
+            XuLyBanThanBiLoaiNoiBo();
+            return;
+        }
+
+        if (daBiLoai || ketThucGame || winGame) return;
+
+        XuLyBanThanBiLoaiNoiBo();
+        StartCoroutine(GuiSuKienLenServer(GAME_EVENT_ELIMINATE, false));
+    }
+
+    private void XuLyBanThanBiLoaiNoiBo()
     {
         if (daBiLoai || ketThucGame || winGame) return;
         daBiLoai = true;
+        choXacNhanThang = false;
 
         Transform xe = LayScooterCuaMinh();
         if (xe != null)
@@ -2421,76 +2744,26 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         MatchHistorySystem.LuuKetQuaTran(false, 0);
 
-        if (cheDoNhieuNguoi && PhotonNetwork.InRoom)
+        if (cheDoNhieuNguoi)
         {
-            // Cập nhật trạng thái Eliminated lên Photon rồi chuyển sang Spectator
-            PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable
-            {
-                { KEY_ELIMINATED, true },
-                { KEY_ELIM_AT, PhotonNetwork.Time }
-            });
-
             if (eliminatePanelObject != null)
             {
-                KetNoiNutEliminatePanel();     // chỉ thực hiện lần đầu
-                eliminatePanelObject.SetActive(true);
+                KetNoiNutEliminatePanel();
+                HienThiMotPanel(eliminatePanelObject);
                 DatCuoi(eliminatePanelObject.transform);
             }
 
             BatDauCheDoXemTran();
-            KiemTraNguoiSotLaiCuoiCung();
             return;
         }
 
-        // Solo: không Spectator, không Photon
         HienKetQuaThua("TIME'S UP!", false);
-    }
-
-    private void KiemTraNguoiSotLaiCuoiCung(bool doThoatPhong = false)
-    {
-        if (!cheDoNhieuNguoi || !daBatDauDua || ketThucGame || winGame || daCoNguoiThang || daCongBoThang)
-            return;
-        if (!PhotonNetwork.InRoom) return;
-
-        // Dùng danh sách người CÒN trong phòng, dừng sớm khi thấy >= 2 người còn sống
-        int conSong = 0;
-        Player nguoiConSong = null;
-        Player[] ds = PhotonNetwork.PlayerList;
-        for (int i = 0; i < ds.Length; i++)
-        {
-            if (DaBiLoai(ds[i])) continue;
-            conSong++;
-            nguoiConSong = ds[i];
-            if (conSong > 1) return;
-        }
-
-        // Không còn ai sống (hết giờ cùng lúc / người còn lại rời phòng): kết thúc cho người đang xem
-        if (conSong == 0)
-        {
-            if (daBiLoai && !dangChoKetQua)
-            {
-                if (eliminatePanelObject != null) eliminatePanelObject.SetActive(false);
-                HienKetQuaThua("NOBODY FINISHED IN TIME!", true);
-            }
-            return;
-        }
-
-        if (!tuDongThangKhiConMotNguoi) return;
-        if (doThoatPhong && PhotonNetwork.CurrentRoom.PlayerCount <= 1) return;
-
-        // Chỉ chính người sống sót gửi yêu cầu; MasterClient quyết định cuối cùng
-        if (nguoiConSong != null && nguoiConSong.IsLocal && !daBiLoai)
-            GuiYeuCauThang(true);
     }
 
     private void HienKetQuaThua(string lyDo, bool tatXemTran)
     {
-        if (coKetQua) return;      // chỉ hiện kết quả 1 lần
-        if (!daBatDauDua)
-        {
-            Debug.LogWarning("[GameManager] Bỏ qua bảng kết quả vì đua chưa bắt đầu: " + lyDo);
-            return;
-        }
+        if (coKetQua) return;
+        if (!daBatDauDua) return;
 
         if (tatXemTran)
         {
@@ -2509,13 +2782,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void HienBangKetQuaCuoi(bool thang, int xuThuong, string phuDe)
     {
-        if (coKetQua) return;      // chống hiện / cộng thưởng trùng
+        if (coKetQua) return;
         coKetQua = true;
 
-        // Ghi lại LÝ DO + thời điểm hiện bảng kết thúc để dò lỗi (xem trong Console)
-        Debug.LogWarning($"[GameManager] HIỆN BẢNG KẾT THÚC thang={thang} lyDo='{phuDe}' " +
-                         $"saiVaoScene={Time.unscaledTime - thoiDiemVaoScene:F2}s " +
-                         $"saiBatDau={(daBatDauDua ? Time.time - thoiDiemBatDauDua : -1f):F2}s\n{StackTraceUtility.ExtractStackTrace()}");
+        CapNhatHienThiXu(true);
         kqThang = thang;
         kqXu = xuThuong;
         kqTong = PlayerInventory.GetCoins();
@@ -2524,7 +2794,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         AnBanner();
         if (hudRoot != null) hudRoot.SetActive(false);
         if (timeGameObject != null) timeGameObject.SetActive(false);
-        if (eliminatePanelObject != null) eliminatePanelObject.SetActive(false);
         if (thanhXem != null) thanhXem.SetActive(false);
 
         HienPhuMan(thang ? new Color(0.05f, 0.25f, 0.14f, 0.55f) : new Color(0.28f, 0.05f, 0.05f, 0.55f));
@@ -2535,7 +2804,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             GameObject bang = thang ? winGameObject : gameOverObject;
             if (bang != null)
             {
-                bang.SetActive(true);
+                ConfigureSoloResultPanel(bang);
+                HienThiMotPanel(bang);
                 if (thang && xuThuong > 0) TaoChuThuongTrongBang(bang, xuThuong);
                 return;
             }
@@ -2543,14 +2813,22 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         if (resultPanelObject != null)
         {
-            resultPanelObject.SetActive(true);
+            HienThiMotPanel(resultPanelObject);
             CapNhatNoiDungResultPanel();
+            KetNoiNutResultPanel(resultPanelObject);
             TaoThemNutVePhongCho();
         }
         else
         {
             GameObject bang = thang ? winGameObject : gameOverObject;
-            if (bang != null) bang.SetActive(true);
+            if (bang != null)
+            {
+                if (resultPanelObject == null)
+                    resultPanelObject = bang;
+                HienThiMotPanel(bang);
+                KetNoiNutResultPanel(bang);
+                TaoThemNutVePhongCho();
+            }
         }
     }
 
@@ -2567,8 +2845,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         txt.textWrappingMode = TextWrappingModes.NoWrap;
     }
 
-    // Gán các dòng chữ của ResultPanel (chỉ 1 lần): ưu tiên theo tên / chữ mẫu,
-    // phần còn lại ("New Text") gán theo thứ tự từ trên xuống
     private void QuetResultPanelMotLan()
     {
         if (daQuetResultPanel || resultPanelObject == null) return;
@@ -2604,7 +2880,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             else if (resultRewardText == null) resultRewardText = t;
             else if (resultTotalCoinsText == null) resultTotalCoinsText = t;
             else if (anChuThuaTrongResult &&
-                     (t.text.Trim().Equals("NEW TEXT", System.StringComparison.OrdinalIgnoreCase) ||
+                     (t.text.Trim().Equals("NEW TEXT", StringComparison.OrdinalIgnoreCase) ||
                       t.gameObject.name.ToLowerInvariant().Contains("detail")))
                 t.gameObject.SetActive(false);
         }
@@ -2696,18 +2972,18 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
             RectTransform r = img.rectTransform;
             r.anchorMin = r.anchorMax = new Vector2(0.5f, 0.5f);
-            r.anchoredPosition = new Vector2(Random.Range(-rong * 0.45f, rong * 0.45f), Random.Range(0f, cao * 0.45f));
-            r.sizeDelta = new Vector2(Random.Range(10f, 18f), Random.Range(6f, 12f));
+            r.anchoredPosition = new Vector2(UnityEngine.Random.Range(-rong * 0.45f, rong * 0.45f), UnityEngine.Random.Range(0f, cao * 0.45f));
+            r.sizeDelta = new Vector2(UnityEngine.Random.Range(10f, 18f), UnityEngine.Random.Range(6f, 12f));
 
             manhPhao[i] = r;
-            vanToc[i] = new Vector2(Random.Range(-70f, 70f), Random.Range(-180f, -90f));
-            tocDoXoay[i] = Random.Range(-360f, 360f);
+            vanToc[i] = new Vector2(UnityEngine.Random.Range(-70f, 70f), UnityEngine.Random.Range(-180f, -90f));
+            tocDoXoay[i] = UnityEngine.Random.Range(-360f, 360f);
         }
 
         float t = 0f;
         while (resultPanelObject != null && resultPanelObject.activeInHierarchy)
         {
-            float dt = Time.unscaledDeltaTime;     // chạy được cả khi timeScale = 0
+            float dt = Time.unscaledDeltaTime;
             t += dt;
 
             if (resultTitleText != null)
@@ -2726,7 +3002,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (pos.y < -cao * 0.5f)
                 {
                     pos.y = cao * 0.5f;
-                    pos.x = Random.Range(-rong * 0.45f, rong * 0.45f);
+                    pos.x = UnityEngine.Random.Range(-rong * 0.45f, rong * 0.45f);
                 }
 
                 r.anchoredPosition = pos;
@@ -2736,7 +3012,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             yield return null;
         }
 
-        // Dọn confetti khi panel đóng
         for (int i = 0; i < confettiObjs.Count; i++)
             if (confettiObjs[i] != null) Destroy(confettiObjs[i]);
         confettiObjs.Clear();
@@ -2745,14 +3020,18 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     // =========================================================================
     // SPECTATOR (XEM TRẬN) - chỉ dùng trong multiplayer
-    // Danh sách xe được cache, làm mới theo nhịp thay vì FindObjectsByType liên tục.
     // =========================================================================
     private void BatDauCheDoXemTran()
     {
-        if (!cheDoNhieuNguoi) return;      // Solo không tạo Spectator
+        if (!cheDoNhieuNguoi) return;
 
         dangXemTran = true;
         camXem = LayMainCam();
+        if (camXem != null)   // <-- THÊM 5 DÒNG NÀY
+        {
+            CinemachineBrain brain = camXem.GetComponent<CinemachineBrain>();
+            if (brain != null) brain.enabled = false;   // không tắt thì Cinemachine giành lại camera
+        }
         if (coinText != null) coinText.gameObject.SetActive(false);
 
         if (thanhXem == null)
@@ -2790,14 +3069,13 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             XuLyVaChamChoXe xe = tatCa[i];
             if (xe == null || !xe.gameObject.activeInHierarchy || xe == xeMinh) continue;
 
-            PhotonView pv = xe.photonView;
-            if (pv != null && pv.Owner != null && DaBiLoai(pv.Owner)) continue;   // bỏ xe người đã bị loại
+            scooter controller = xe.GetComponentInParent<scooter>();
+            if (controller == null || !controller.IsRemoteControlled) continue;
 
             danhSachXeXem.Add(xe.transform);
         }
     }
 
-    // Giữ mục tiêu nếu còn hợp lệ; mất mục tiêu (bị loại / rời phòng) thì tự tìm người còn đua
     private void LamMoiMucTieuXem()
     {
         LamMoiDanhSachXe();
@@ -2808,7 +3086,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         CapNhatXemText();
     }
 
-    // Q = -1, E = +1: chuyển vòng qua các người chơi còn hoạt động
     private void ChuyenXeXem(int huong)
     {
         LamMoiDanhSachXe();
@@ -2845,14 +3122,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         CapNhatXemText();
     }
 
+    // Id xe phải nhất quán giữa "xe người thắng" và "danh sách xe xem"
     private int ActorCuaXe(Transform t)
     {
         if (t == null) return -1;
-        PhotonView pv = t.GetComponentInParent<PhotonView>();
-        return pv != null ? pv.OwnerActorNr : -1;
+        RemoteCarController rc = t.GetComponentInParent<RemoteCarController>();
+        return (rc != null ? rc.transform : t).GetInstanceID();
     }
 
-    // Chỉ dựng lại chuỗi khi mục tiêu đổi
     private void CapNhatXemText()
     {
         if (tenXemText == null) return;
@@ -2867,8 +3144,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
         else
         {
-            PhotonView pv = mucTieuXem.GetComponentInParent<PhotonView>();
-            string ten = (pv != null && pv.Owner != null) ? LayTenNguoiChoi(pv.Owner) : "RACER";
+            RemoteCarController rc = mucTieuXem.GetComponentInParent<RemoteCarController>();
+            string ten = (rc != null ? rc.gameObject.name : mucTieuXem.name)
+                .Replace("RemoteCar_", "RACER #").Replace("XE_REMOTE_", "RACER #");
             xemTextCache = $"SPECTATING: {ten.ToUpper()}  [Q / E]   |   [ESC] MENU";
         }
         tenXemText.text = xemTextCache;
@@ -2877,8 +3155,6 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     // =========================================================================
     // ESC, PAUSE, RESTART & QUIT
     // =========================================================================
-    // ESC dùng được ở mọi trạng thái: trước trận, đang đua, bị loại / xem trận, màn kết quả
-    // Thứ tự ưu tiên: thoát focus chat -> đóng bảng trợ giúp/xếp hạng -> đóng menu tạm dừng -> ẩn bảng bị loại -> mở menu
     private void XuLyEscNgoaiTranDua()
     {
         if (MultiplayerAllInOne.DongChatNeuDangGo()) return;
@@ -2908,9 +3184,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         if (pausePanelObject != null)
         {
-            pausePanelObject.SetActive(true);
+            HienThiMotPanel(pausePanelObject);
             pausePanelObject.transform.SetAsLastSibling();
-            KetNoiNutPausePanel();     // chỉ kết nối nút 1 lần
+            KetNoiNutPausePanel();
         }
         MoKhoaChuot();
     }
@@ -2918,10 +3194,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     public void ResumeGame()
     {
         isPaused = false;
-
-        // Trước khi bấm START RACE, Solo KHÔNG còn đóng băng thời gian (chat / voice / Photon chạy như Multiplayer)
         Time.timeScale = 1f;
-
         if (pausePanelObject != null) pausePanelObject.SetActive(false);
     }
 
@@ -2933,30 +3206,13 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     public void QuitGame()
     {
         Time.timeScale = 1f;
-
-        // Báo cho Lobby biết vừa thoát game: bắt người chơi chờ vài giây rồi mới được tạo / vào phòng mới
+        isPaused = false;
         VaoGameCooldown.BatDau();
-
-        // Solo không đụng Photon
-        if (cheDoNhieuNguoi && PhotonNetwork.InRoom)
-            PhotonNetwork.LeaveRoom();
-
-        SceneManager.LoadScene("menu");
+        LeaveTcpRoom();
+        SceneManager.LoadScene(SceneNames.Menu);
     }
-    [Header("Về phòng chờ (Solo & Nhiều người)")]
-    [Tooltip("Tên scene phòng chờ / sảnh chọn xe & map")]
-    public string tenScenePhongCho = "SelectScene";
-    [Tooltip("Chơi nhiều người (đang trong phòng Photon): chơi lại thì về scene Lobby, giữ nguyên phòng")]
-    public string tenSceneLobbyNhieuNguoi = "LobbyScene";
-    public string chuNutVeLobbyNhieuNguoi = "BACK TO LOBBY";
 
-    private bool dangVePhongChung = false;
-
-    /// <summary>
-    /// Hàm chung: chạy được cả khi chơi 1 mình lẫn khi chơi nhiều người cùng phòng.
-    /// Giữ nguyên Room nếu đang ở trong phòng để nhóm chơi tiếp, không cần nhập lại mã.
-    /// </summary>
-    public void VePhongChung()
+    public async void VePhongChung()
     {
         if (dangVePhongChung) return;
         dangVePhongChung = true;
@@ -2970,48 +3226,32 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         winGame = false;
         coKetQua = false;
         daCoNguoiThang = false;
-        daCongBoThang = false;
-        daDuyetThang = false;
         daNhanThuongTranNay = false;
         banThanDaBam = false;
-        daGuiLenhBatDau = false;
         dangXemTran = false;
         dangQuanhXe = false;
         coViTriLucThua = false;
-        dangChoKetQua = false;
-        ssCuoi = tongCuoi = -1;
-        dsActorDaSanSang.Clear();
 
-        bool dangTrongPhongMang = PhotonNetwork.IsConnected && PhotonNetwork.InRoom;
-
-        if (dangTrongPhongMang)
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
         {
-            // Mỗi người tự về, không kéo ai theo
-            PhotonNetwork.AutomaticallySyncScene = false;
-
-            PhotonNetwork.LocalPlayer.SetCustomProperties(new ExitGames.Client.Photon.Hashtable
+            try
             {
-                { KEY_READY, false },
-                { KEY_ELIMINATED, false },
-                { KEY_ELIM_AT, null }
-            });
-
-            if (PhotonNetwork.IsMasterClient)
-            {
-                PhotonNetwork.CurrentRoom.SetCustomProperties(new ExitGames.Client.Photon.Hashtable
+                Resp response = await ServerClient.CallAsync(new Req { command = "ROOM_RETURN" });
+                if (response == null || !response.success)
                 {
-                    { KEY_WINNER, null },
-                    { KEY_WIN_LAST, null },
-                    { "curScn", null }   // tránh Lobby/Select bị kéo ngược về map cũ
-                });
+                    dangVePhongChung = false;
+                    return;
+                }
+            }
+            catch
+            {
+                dangVePhongChung = false;
+                return;
             }
 
             string sceneLobby = tenSceneLobbyNhieuNguoi;
             if (string.IsNullOrEmpty(sceneLobby) || !Application.CanStreamedLevelBeLoaded(sceneLobby))
-            {
-                Debug.LogError($"[GameManager] Không tìm thấy scene '{sceneLobby}' trong Build Settings, tạm dùng '{tenScenePhongCho}'.");
                 sceneLobby = tenScenePhongCho;
-            }
 
             if (!string.IsNullOrEmpty(sceneLobby))
             {
@@ -3025,17 +3265,12 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             return;
         }
 
-        // Dự phòng nếu để trống tenScenePhongCho: mở lại panel chờ ngay trong scene hiện tại
-        if (resultPanelObject != null) resultPanelObject.SetActive(false);
-        if (winGameObject != null) winGameObject.SetActive(false);
-        if (gameOverObject != null) gameOverObject.SetActive(false);
-        if (eliminatePanelObject != null) eliminatePanelObject.SetActive(false);
-        if (pausePanelObject != null) pausePanelObject.SetActive(false);
+        AnTatCaPanel();
         if (thanhXem != null) thanhXem.SetActive(false);
 
         if (tutorialPanelObject != null)
         {
-            tutorialPanelObject.SetActive(true);
+            HienThiMotPanel(tutorialPanelObject);
             tutorialPanelObject.transform.SetAsLastSibling();
             MoKhoaChuot();
             XacDinhCheDo();
@@ -3044,80 +3279,79 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         dangVePhongChung = false;
     }
-    [Header("Tự thêm nút về phòng chờ (SelectScene)")]
-    [Tooltip("Bật để tự tạo thêm 1 nút chuyển về phòng chờ trên bảng kết quả")]
-    public bool tuThemNutVePhongCho = true;
 
-    [Tooltip("Chữ hiển thị trên nút mới tạo")]
-    public string chuNutVePhongCho = "LOBBY / PLAY AGAIN";
-
-    [Tooltip("Độ lệch (X, Y) so với nút hiện có trên bảng kết quả")]
-    public Vector2 doLechNutMoi = new Vector2(0f, -70f);
-
-    private bool daTaoNutVePhongCho = false;
-
-    /// <summary>
-    /// Gọi hàm này ngay khi mở bảng kết quả (GAME OVER / Result) để tự sinh thêm 1 nút về phòng chờ.
-    /// </summary>
     public void TaoThemNutVePhongCho()
     {
-        if (!tuThemNutVePhongCho || daTaoNutVePhongCho) return;
+        if (daTaoNutVePhongCho) return;
 
         GameObject panel = resultPanelObject != null ? resultPanelObject :
             (gameOverObject != null ? gameOverObject : winGameObject);
         if (panel == null) return;
 
-        Button nutMau = panel.GetComponentInChildren<Button>(true);
-        if (nutMau == null) return;
-
-        GameObject nutMoiObj = Instantiate(nutMau.gameObject, nutMau.transform.parent);
-        nutMoiObj.name = "Btn_VePhongCho_SelectScene";
-        nutMoiObj.SetActive(true);
-
-        RectTransform rtMau = nutMau.GetComponent<RectTransform>();
-        RectTransform rtMoi = nutMoiObj.GetComponent<RectTransform>();
-        if (rtMau != null && rtMoi != null)
-        {
-            rtMoi.anchorMin = rtMau.anchorMin;
-            rtMoi.anchorMax = rtMau.anchorMax;
-            rtMoi.pivot = rtMau.pivot;
-            rtMoi.localScale = rtMau.localScale;
-
-            Canvas.ForceUpdateCanvases();
-            float wGoc = rtMau.rect.width > 0f ? rtMau.rect.width * rtMau.localScale.x : rtMau.sizeDelta.x;
-            float gap = 16f;
-            float halfStep = (wGoc + gap) * 0.5f;
-
-            // Dịch nút gốc sang trái nửa bước, nút mới đặt ngay bên phải cùng hàng ngang
-            rtMau.anchoredPosition = new Vector2(rtMau.anchoredPosition.x - halfStep, rtMau.anchoredPosition.y);
-            rtMoi.sizeDelta = rtMau.sizeDelta;
-            rtMoi.anchoredPosition = new Vector2(rtMau.anchoredPosition.x + wGoc + gap, rtMau.anchoredPosition.y) + doLechNutMoi;
-        }
-
-        string chu = cheDoNhieuNguoi ? chuNutVeLobbyNhieuNguoi : chuNutVePhongCho;
-        foreach (TMP_Text t in nutMoiObj.GetComponentsInChildren<TMP_Text>(true))
-            t.text = chu;
-        Button btnMoi = nutMoiObj.GetComponent<Button>();
-        if (btnMoi != null)
-        {
-            btnMoi.onClick.RemoveAllListeners();
-            btnMoi.onClick.AddListener(VePhongChung);
-            daTaoNutVePhongCho = true;
-        }
+        KetNoiNutResultPanel(panel);
     }
 
-    /// <summary>
-    /// Nút thoát hẳn ra menu (ai không muốn chơi tiếp thì bấm nút này).
-    /// </summary>
+    private Button CloneResultButton(Button source, string buttonName, string label)
+    {
+        GameObject copy = Instantiate(source.gameObject, source.transform.parent);
+        copy.name = buttonName;
+        copy.SetActive(true);
+
+        RectTransform sourceRect = source.GetComponent<RectTransform>();
+        RectTransform copyRect = copy.GetComponent<RectTransform>();
+        if (sourceRect != null && copyRect != null)
+        {
+            copyRect.anchorMin = sourceRect.anchorMin;
+            copyRect.anchorMax = sourceRect.anchorMax;
+            copyRect.pivot = sourceRect.pivot;
+            copyRect.localScale = sourceRect.localScale;
+
+            Canvas.ForceUpdateCanvases();
+            float width = sourceRect.rect.width > 0f
+                ? sourceRect.rect.width * sourceRect.localScale.x
+                : sourceRect.sizeDelta.x;
+            float gap = 16f;
+            float halfStep = (width + gap) * 0.5f;
+
+            sourceRect.anchoredPosition =
+                new Vector2(sourceRect.anchoredPosition.x - halfStep, sourceRect.anchoredPosition.y);
+            copyRect.sizeDelta = sourceRect.sizeDelta;
+            copyRect.anchoredPosition =
+                new Vector2(sourceRect.anchoredPosition.x + width + gap, sourceRect.anchoredPosition.y);
+        }
+
+        Button copyButton = copy.GetComponent<Button>();
+        if (copyButton == null)
+            return null;
+        SetResultButtonLabel(copyButton, label);
+        return copyButton;
+    }
+
     public void RoiPhongVaVeMenu()
     {
         Time.timeScale = 1f;
         isPaused = false;
         VaoGameCooldown.BatDau();
+        LeaveTcpRoom();
+        SceneManager.LoadScene(SceneNames.Menu);
+    }
 
-        if (PhotonNetwork.IsConnected && PhotonNetwork.InRoom)
-            PhotonNetwork.LeaveRoom();
+    private void ReturnToSelectScene()
+    {
+        Time.timeScale = 1f;
+        isPaused = false;
+        string sceneSelect = string.IsNullOrEmpty(tenScenePhongCho) ? SceneNames.Select : tenScenePhongCho;
+        SceneManager.LoadScene(sceneSelect);
+    }
 
-        SceneManager.LoadScene("menu");
+    private static void LeaveTcpRoom()
+    {
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room) && ServerClient.Ready)
+            ServerClient.Fire(new Req { command = "ROOM_LEAVE" });
+        LauncherArgs.Room = string.Empty;
+        LauncherArgs.RoomMap = string.Empty;
+        LauncherArgs.IsSpectating = false;
+        LauncherArgs.SpawnIndex = 0;
+        LauncherArgs.IsRoomHost = false;
     }
 }

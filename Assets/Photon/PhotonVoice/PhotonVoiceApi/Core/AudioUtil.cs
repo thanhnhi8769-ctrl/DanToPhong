@@ -185,7 +185,8 @@ namespace Photon.Voice
             {
                 for (int i = 0; i < dstCount; i++)
                 {
-                    dst[i] = (short)(src[i * src.Length / dstCount] * (float)short.MaxValue);
+                    int x = (int)(src[i * src.Length / dstCount] * (float)short.MaxValue);
+                    dst[i] = x >= short.MaxValue ? short.MaxValue : x <= short.MinValue ? short.MinValue : (short)x; // out of range float to short conversion wraps around
                 }
             }
             else if (channels == 2)
@@ -195,8 +196,10 @@ namespace Photon.Voice
                     var srcI = i * src.Length / dstCount;
                     var dstCh0I = i * 2;
                     var srcCh0I = srcI * 2;
-                    dst[dstCh0I++] = (short)(src[srcCh0I++] * (float)short.MaxValue);
-                    dst[dstCh0I] = (short)(src[srcCh0I] * (float)short.MaxValue);
+                    int x = (int)(src[srcCh0I++] * (float)short.MaxValue);
+                    dst[dstCh0I++] = x >= short.MaxValue ? short.MaxValue : x <= short.MinValue ? short.MinValue : (short)x; // out of range float to short conversion wraps around
+                    x = (int)(src[srcCh0I] * (float)short.MaxValue);
+                    dst[dstCh0I] = x >= short.MaxValue ? short.MaxValue : x <= short.MinValue ? short.MinValue : (short)x;
                 }
             }
             else
@@ -208,7 +211,8 @@ namespace Photon.Voice
                     var srcCh0I = srcI * channels;
                     for (int ch = 0; ch < channels; ch++)
                     {
-                        dst[dstCh0I++] = (short)(src[srcCh0I++] * (float)short.MaxValue);
+                        int x = (int)(src[srcCh0I++] * (float)short.MaxValue);
+                        dst[dstCh0I++] = x >= short.MaxValue ? short.MaxValue : x <= short.MinValue ? short.MinValue : (short)x; // out of range float to short conversion wraps around
                     }
                 }
             }
@@ -222,7 +226,8 @@ namespace Photon.Voice
         {
             for (int i = 0; i < dstCount; i++)
             {
-                dst[i] = (short)(src[i] * (float)short.MaxValue);
+                int x = (int)(src[i] * (float)short.MaxValue);
+                dst[i] = x >= short.MaxValue ? short.MaxValue : x <= short.MinValue ? short.MinValue : (short)x; // out of range float to short conversion wraps around
             }
         }
 
@@ -368,7 +373,7 @@ namespace Photon.Voice
                     for (int i = 0; i < s.Length; i += channels)
                     {
                         var x = s[i] + s[i + 1];
-                        for (int j = 2; i < channels; j++)
+                        for (int j = 2; j < channels; j++)
                         {
                             x += s[i + j];
                         }
@@ -387,9 +392,9 @@ namespace Photon.Voice
                         {
                             d[dPos++] = s[i];
                             d[dPos++] = s[i + 1];
-                            for (int j = 2; i < channels; j++)
+                            for (int j = 2; j < channels; j++)
                             {
-                                d[dPos++] += s[i + j];
+                                d[dPos++] = s[i + j];
                             }
                         }
                     }
@@ -447,7 +452,7 @@ namespace Photon.Voice
                     for (int i = 0; i < s.Length; i += channels)
                     {
                         var x = s[i] + s[i + 1];
-                        for (int j = 2; i < channels; j++)
+                        for (int j = 2; j < channels; j++)
                         {
                             x += s[i + j];
                         }
@@ -523,7 +528,7 @@ namespace Photon.Voice
                     for (int i = 0; i < s.Length; i += channels)
                     {
                         var x = s[i] + s[i + 1];
-                        for (int j = 2; i < channels; j++)
+                        for (int j = 2; j < channels; j++)
                         {
                             x += s[i + j];
                         }
@@ -542,9 +547,9 @@ namespace Photon.Voice
                         {
                             d[dPos++] = s[i];
                             d[dPos++] = s[i + 1];
-                            for (int j = 2; i < channels; j++)
+                            for (int j = 2; j < channels; j++)
                             {
-                                d[dPos++] += s[i + j];
+                                d[dPos++] = s[i + j];
                             }
                         }
                     }
@@ -602,7 +607,7 @@ namespace Photon.Voice
                     for (int i = 0; i < s.Length; i += channels)
                     {
                         var x = s[i] + s[i + 1];
-                        for (int j = 2; i < channels; j++)
+                        for (int j = 2; j < channels; j++)
                         {
                             x += s[i + j];
                         }
@@ -787,10 +792,10 @@ namespace Photon.Voice
             {
                 foreach (var v in buf)
                 {
-                    var a = v;
+                    int a = v; // -short.MinValue does not fit in short
                     if (a < 0)
                     {
-                        a = (short)-a;
+                        a = -a;
                     }
                     ampSum = ampSum + a - this.prevValues[this.prevValuesHead];
                     this.prevValues[this.prevValuesHead] = a;
@@ -828,6 +833,7 @@ namespace Photon.Voice
             DateTime DetectedTime { get; }
 
             /// <summary>Called when switched to detected state.</summary>
+            /// <remarks>Called on the audio processing thread, not on the main thread.</remarks>
             event Action OnDetected;
 
             /// <summary>Keep detected state during this time after signal level dropped below threshold.</summary>
@@ -867,7 +873,7 @@ namespace Photon.Voice
             /// </remarks>
             public void Calibrate(int durationMs, Action<float> onCalibrated = null)
             {
-                this.calibrateCount = valuesPerSec * durationMs / 1000;
+                this.calibrateCount = (int)Math.Min((long)valuesPerSec * durationMs / 1000, int.MaxValue);
                 this.onCalibrated = onCalibrated;
                 levelMeter.ResetAccumAvgPeakAmp();
             }
@@ -929,7 +935,8 @@ namespace Photon.Voice
                     if (detected != value)
                     {
                         detected = value; DetectedTime = DateTime.Now;
-                        if (detected && OnDetected != null) OnDetected();
+                        var onDetected = OnDetected;
+                        if (detected && onDetected != null) onDetected();
                     }
                 }
             }
@@ -944,11 +951,12 @@ namespace Photon.Voice
                 set
                 {
                     this.activityDelay = value;
-                    this.activityDelayValuesCount = value * valuesCountPerSec / 1000;
+                    this.activityDelayValuesCount = (int)Math.Min(Math.Max((long)value * valuesCountPerSec / 1000, 0), int.MaxValue);
                 }
             }
 
             /// <summary>Called when switched to detected state.</summary>
+            /// <remarks>Called on the audio processing thread, not on the main thread.</remarks>
             public event Action OnDetected;
 
             protected int activityDelay;
@@ -987,7 +995,7 @@ namespace Photon.Voice
                 {
                     foreach (var s in buffer)
                     {
-                        if (s > this.threshold)
+                        if (s > this.threshold || s < -this.threshold)
                         {
                             this.Detected = true;
                             this.autoSilenceCounter = 0;
@@ -1010,10 +1018,10 @@ namespace Photon.Voice
             }
         }
 
-        /// <summary>VoiceDetector specialization for float audio.</summary>
+        /// <summary>VoiceDetector specialization for short audio.</summary>
         public class VoiceDetectorShort : VoiceDetector<short>
         {
-            /// <summary>Create a new VoiceDetectorFloat instance</summary>
+            /// <summary>Create a new VoiceDetectorShort instance.</summary>
             /// <param name="samplingRate">Sampling rate of the audio signal (in Hz).</param>
             /// <param name="numChannels">Number of channels in the audio signal.</param>
             public VoiceDetectorShort(int samplingRate, int numChannels) : base(samplingRate, numChannels)
@@ -1027,7 +1035,7 @@ namespace Photon.Voice
                 {
                     foreach (var s in buffer)
                     {
-                        if (s > this.threshold)
+                        if (s > this.threshold || s < -this.threshold)
                         {
                             this.Detected = true;
                             this.autoSilenceCounter = 0;

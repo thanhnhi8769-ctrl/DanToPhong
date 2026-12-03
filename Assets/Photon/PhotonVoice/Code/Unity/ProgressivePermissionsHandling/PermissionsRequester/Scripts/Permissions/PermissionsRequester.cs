@@ -140,6 +140,20 @@ namespace Photon.Voice
                     Debug.Log($"[PermissionsRequester] Awaiting {delayBeforeRequest} before checking {permissionName} ...");
                     await Delay((int)(1000 * delayBeforeRequest));
                 }
+#if UNITY_ANDROID && !UNITY_EDITOR
+                // Another permission dialog (from the system or a runtime, like a spatial data one) takes the focus:
+                //  a request made meanwhile is denied without being displayed ("Can request only one set of permissions at a time")
+                if (Application.isFocused == false)
+                {
+                    Debug.Log($"[PermissionsRequester] Waiting for the application focus before checking {permissionName} ...");
+                    while (Application.isFocused == false)
+                    {
+                        await Delay(50);
+                    }
+                    // Let the previous dialog fully close
+                    await Delay(250);
+                }
+#endif
                 if(permissionCallback != null)
                 {
                     permissionCheckStartedCallback.Invoke();

@@ -1,35 +1,15 @@
-﻿#if ((UNITY_IOS || UNITY_VISIONOS || UNITY_SWITCH || UNITY_SWITCH2) && !UNITY_EDITOR) || __IOS__
-#define DLL_IMPORT_INTERNAL
-#endif
-
-#if NONE //UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_WSA
-// opus.* lib built from original opus repo
-#else
-#define OPUS_EGPV // opus_egpv.* lib with interop helpers (we still may use such libs for the platforms where helpers are not required)
+﻿#if ((UNITY_IOS || UNITY_VISIONOS || UNITY_SWITCH || UNITY_SWITCH2 || UNITY_WEBGL) && !UNITY_EDITOR) || __IOS__
+#define DLL_IMPORT_INTERNAL // static libraries
 #endif
 
 // Interop helpers required for iOS ARM64 IL2CPP (and maybe in other cases) because of variadic functions PInvoke calling issue:
 // https://stackoverflow.com/questions/35536515/variable-argument-function-bad-access-with-va-arg-at-ios-arm64
 
-// use statically linked interop helpers defined outside of opus.lib
-#if ((UNITY_IOS || UNITY_VISIONOS) && !UNITY_EDITOR) || __IOS__
-#define OPUS_EGPV_INTEROP_HELPER_EXTERNAL
-#endif
-
-// Interop helpers required also for Apple Silicon (ARM64)
-
-#if UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
-// use interop helpers built into opus_egpv.* lib (works for any platform but requires opus lib compiled from customized sources)
-#define OPUS_EGPV_INTEROP_HELPER_BUILTIN
-#define OPUS_EGPV
-#endif
 
 #if UNITY_WEBGL && UNITY_2021_2_OR_NEWER && !UNITY_EDITOR // opus lib requires Emscripten 2.0.19
 #if PHOTON_VOICE_OPUS_JS_WORKER
 #define OPUS_JS_WORKER
 #endif
-#define DLL_IMPORT_INTERNAL
-#define OPUS_EGPV_INTEROP_HELPER_BUILTIN
 #endif
 
 using System;
@@ -43,14 +23,14 @@ namespace POpusCodec
     {
 #if DLL_IMPORT_INTERNAL
         const string lib_name = "__Internal";
+#if OPUS_JS_WORKER
+        const string prefix_sym = ""; // the calls go to the PhotonVoice_JS_opus_* proxies in OpusWorker.jslib
+#else
         const string prefix_sym = "egpv_"; // static lib symbols are prefixed to avoid conflicts with other opus libs in the project (e.g. from Unity)
-#else
-        const string prefix_sym = "";
-#if OPUS_EGPV
-        const string lib_name = "opus_egpv";
-#else
-        const string lib_name = "opus";
 #endif
+#else
+        const string lib_name = "opus_egpv";
+        const string prefix_sym = "";
 #endif
 
 #if OPUS_JS_WORKER
@@ -135,27 +115,19 @@ namespace POpusCodec
         [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_encode_float")]
         private static extern int opus_encode_float(IntPtr st, float[] pcm, int frame_size, byte[] data, int max_data_bytes);
 
-#if OPUS_EGPV_INTEROP_HELPER_BUILTIN
-        const string ctl_entry_point_set = "_set";
-        const string ctl_entry_point_get = "_get";
-#elif OPUS_EGPV_INTEROP_HELPER_EXTERNAL
-        const string ctl_entry_point_set = "_set_ext";
-        const string ctl_entry_point_get = "_get_ext";
-#else
-        const string ctl_entry_point_set = "";
-        const string ctl_entry_point_get = "";
-#endif
-        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_encoder_ctl" + ctl_entry_point_set)]
+
+        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_encoder_ctl_set")]
         private static extern int opus_encoder_ctl_set(IntPtr st, OpusCtlSetRequest request, int value);
 
-        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_encoder_ctl" + ctl_entry_point_get)]
+        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_encoder_ctl_get")]
         private static extern int opus_encoder_ctl_get(IntPtr st, OpusCtlGetRequest request, ref int value);
 
-        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_decoder_ctl" + ctl_entry_point_set)]
+        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_decoder_ctl_set")]
         private static extern int opus_decoder_ctl_set(IntPtr st, OpusCtlSetRequest request, int value);
 
-        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_decoder_ctl" + ctl_entry_point_get)]
+        [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_decoder_ctl_get")]
         private static extern int opus_decoder_ctl_get(IntPtr st, OpusCtlGetRequest request, ref int value);
+
 
         [DllImport(lib_name, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = jsProxyPref + prefix_sym + "opus_decoder_get_size")]
         private static extern int opus_decoder_get_size(Channels channels);

@@ -15,29 +15,37 @@ namespace Photon.Voice.Windows
             SINGLE_CHANNEL_NSAGC = 5,
         }
 
-        [DllImport("AudioIn")]
-        private static extern IntPtr Photon_Audio_In_Create(int instanceID, SystemMode systemMode, int micDevIdx, int spkDevIdx, Action<int, IntPtr, int> callback, bool featrModeOn, bool noiseSup, bool agc, bool cntrClip);
+        [DllImport("AudioIn", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr Photon_Audio_In_Create(int instanceID, SystemMode systemMode, int micDevIdx, int spkDevIdx, CallbackDelegate callback, bool featrModeOn, bool noiseSup, bool agc, bool cntrClip);
 
-        [DllImport("AudioIn")]
+        [DllImport("AudioIn", CallingConvention = CallingConvention.Cdecl)]
         private static extern void Photon_Audio_In_Destroy(IntPtr handler);
 
+        // native callback is __stdcall (the delegate marshaling default)
         private delegate void CallbackDelegate(int instanceID, IntPtr buf, int len);
 
         IntPtr handle;
         int instanceID;
         Action<short[]> pushCallback;
         ObjectFactory<short[], int> bufferFactory;
+        ILogger logger;
 
         public WindowsAudioInPusher(int deviceID, ILogger logger)
         {
+            this.logger = logger;
+            lock (instancePerHandle)
+            {
+                this.instanceID = instanceCnt;
+                instancePerHandle.Add(instanceCnt++, this);
+            }
             try
             {
-                lock (instancePerHandle)
+                // not under the lock: the native capture thread may call nativePushCallback (locking instancePerHandle) before Create returns
+                // use default playback device
+                handle = Photon_Audio_In_Create(instanceID, SystemMode.SINGLE_CHANNEL_AEC, deviceID, -1, nativePushCallbackRef, true, true, true, true); // defaults in original ms sample: false, true, false, false
+                if (handle == IntPtr.Zero)
                 {
-                    // use default playback device
-                    handle = Photon_Audio_In_Create(instanceCnt, SystemMode.SINGLE_CHANNEL_AEC, deviceID, -1, nativePushCallback, true, true, true, true); // defaults in original ms sample: false, true, false, false
-                    this.instanceID = instanceCnt;
-                    instancePerHandle.Add(instanceCnt++, this);
+                    Error = "Photon_Audio_In_Create() failed";
                 }
             }
             catch (Exception e)
@@ -47,6 +55,13 @@ namespace Photon.Voice.Windows
                 {
                     Error = "Exception in WindowsAudioInPusher constructor";
                 }
+            }
+            if (Error != null)
+            {
+                lock (instancePerHandle)
+                {
+                    instancePerHandle.Remove(instanceID);
+                }
                 logger.Log(LogLevel.Error, "[PV] WindowsAudioInPusher: " + Error);
             }
         }
@@ -55,6 +70,8 @@ namespace Photon.Voice.Windows
         // Using static method and per instance table.
         static int instanceCnt;
         private static Dictionary<int, WindowsAudioInPusher> instancePerHandle = new Dictionary<int, WindowsAudioInPusher>();
+        // the native side stores the callback: keep the marshaled delegate alive
+        private static CallbackDelegate nativePushCallbackRef = new CallbackDelegate(nativePushCallback);
         [MonoPInvokeCallbackAttribute(typeof(CallbackDelegate))]
         private static void nativePushCallback(int instanceID, IntPtr buf, int len)
         {
@@ -66,7 +83,14 @@ namespace Photon.Voice.Windows
             }
             if (ok)
             {
-                instance.push(buf, len);
+                try
+                {
+                    instance.push(buf, len);
+                }
+                catch (Exception e)
+                {
+                    instance.logger.Log(LogLevel.Error, "[PV] WindowsAudioInPusher: " + e);
+                }
             }
         }
 

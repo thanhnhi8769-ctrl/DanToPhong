@@ -15,10 +15,6 @@ namespace UI
     public partial class RegisterForm : Form
     {
         private static readonly Regex UsernameRegex = new(@"^[a-zA-Z0-9_]{3,20}$", RegexOptions.Compiled);
-        private static readonly Regex HasLetterRegex = new(@"[A-Za-z]", RegexOptions.Compiled);
-        private static readonly Regex HasDigitRegex = new(@"[0-9]", RegexOptions.Compiled);
-        private static readonly Regex EmailRegex = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.Compiled);
-
         private readonly NetworkClientService _netClient;
         private readonly System.Windows.Forms.Timer _otpTimer = new();
         private bool isPasswordVisible;
@@ -36,6 +32,9 @@ namespace UI
         {
             _netClient = netClient;
             InitializeComponent();
+            txtEmail.MaxLength = AccountInputValidation.MaxEmailLength;
+            txtPassword.MaxLength = AccountInputValidation.MaxPasswordLength;
+            txtConfirmPassword.MaxLength = AccountInputValidation.MaxPasswordLength;
             picAvatar.Size = new Size(68, 68);   // vuông để avatar tròn không bị méo
             CauHinhNutDoExit();
             DoubleBuffered = true;
@@ -52,6 +51,7 @@ namespace UI
 
             _otpTimer.Interval = 1000;
             _otpTimer.Tick += OtpTimer_Tick;
+            FormClosing += RegisterForm_FormClosing;
 
             TextBox[] fields = new[]
             {
@@ -106,7 +106,7 @@ namespace UI
                 ResponsePacket login = await _netClient.LoginAsync(username, password);
                 if (!login.Success) return;
 
-                await _netClient.UploadAvatarAsync(data);
+                await _netClient.UploadAvatarAsync(data, password);
                 await _netClient.LogoutAsync();
             }
             catch
@@ -149,6 +149,14 @@ namespace UI
 
             using Pen borderPen = new Pen(Color.FromArgb(43, 27, 61), 2f);
             e.Graphics.DrawEllipse(borderPen, 1, 1, picAvatar.Width - 3, picAvatar.Height - 3);
+        }
+
+        private void RegisterForm_FormClosing(object? sender, FormClosingEventArgs e)
+        {
+            _otpTimer.Stop();
+            _otpTimer.Dispose();
+            picAvatar.Image?.Dispose();
+            picAvatar.Image = null;
         }
 
         private void CauHinhNutDoExit()
@@ -396,8 +404,9 @@ namespace UI
         private static string? ValidatePassword(string p)
         {
             if (string.IsNullOrEmpty(p)) return "Please enter a password.";
-            if (p.Length < 8) return "Password must be at least 8 characters.";
-            if (!HasLetterRegex.IsMatch(p) || !HasDigitRegex.IsMatch(p))
+            if (p.Length < AccountInputValidation.MinPasswordLength) return "Password must be at least 8 characters.";
+            if (p.Length > AccountInputValidation.MaxPasswordLength) return "Password must be 128 characters or fewer.";
+            if (!AccountInputValidation.IsValidPassword(p))
                 return "Password must include both letters and numbers.";
             return null;
         }
@@ -419,7 +428,8 @@ namespace UI
         private static string? ValidateEmailRequired(string email)
         {
             if (string.IsNullOrWhiteSpace(email)) return "Please enter your email address.";
-            if (!EmailRegex.IsMatch(email)) return "Invalid email address.";
+            if (email.Length > AccountInputValidation.MaxEmailLength) return "Email must be 100 characters or fewer.";
+            if (!AccountInputValidation.IsValidEmail(email)) return "Enter a valid address, e.g. name@example.com.";
             return null;
         }
 
@@ -527,16 +537,24 @@ namespace UI
                 if (IsDisposed) return;
                 hasSentCode = false;
                 otpExpiresAt = null;
+                bool connectionFailed =
+                    ex.Message.StartsWith("Cannot connect to server", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.StartsWith("Network error:", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.StartsWith("Server closed the connection", StringComparison.OrdinalIgnoreCase);
                 lblCodeStatus.ForeColor = Color.FromArgb(170, 25, 25);
-                lblCodeStatus.Text = "Could not send the verification email. Please try again later.";
+                lblCodeStatus.Text = connectionFailed
+                    ? "Could not connect to the server. Please check the connection and try again."
+                    : "Could not send the verification email. Please try again later.";
                 btnSendCode.Enabled = true;
                 btnSendCode.ForeColor = Color.White;
                 btnSendCode.Text = "Get Code";
 
                 PopupNoticeForm.ShowNotice(
                     this,
-                    "Mail Error",
-                    $"Không gửi được email xác nhận:\n{ex.Message}",
+                    connectionFailed ? "Connection Error" : "Mail Error",
+                    connectionFailed
+                        ? $"Không kết nối được tới máy chủ:\n{ex.Message}"
+                        : $"Không gửi được email xác nhận:\n{ex.Message}",
                     PopupNoticeForm.NoticeKind.Error);
             }
 
@@ -644,7 +662,7 @@ namespace UI
                 lblCodeStatus.Text = "Code expired. Please request a new one.";
                 hasError = true;
             }
-            else if (code.Length != 6 || !code.All(char.IsDigit))
+            else if (code.Length != 6 || code.Any(ch => ch < '0' || ch > '9'))
             {
                 lblCodeStatus.ForeColor = Color.Crimson;
                 lblCodeStatus.Text = "Please enter the 6-digit verification code.";

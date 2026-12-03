@@ -1,7 +1,7 @@
 fileFormatVersion: 2
 guid: 0d7b4b6b64f1b474d802f50cb9c720a2
 timeCreated: 1549624795
-licenseType: Store
+licenseType: Free
 MonoImporter:
   serializedVersion: 2
   defaultReferences: []
@@ -10,10 +10,3 @@ MonoImporter:
   userData: 
   assetBundleName: 
   assetBundleVariant: 
-AssetOrigin:
-  serializedVersion: 1
-  productId: 130518
-  packageName: Photon Voice 2
-  packageVersion: 2.64
-  assetPath: Assets/Photon/PhotonVoice/Code/UtilityScripts/PhotonVoiceStatsGui.cs
-  uploadId: 1012102

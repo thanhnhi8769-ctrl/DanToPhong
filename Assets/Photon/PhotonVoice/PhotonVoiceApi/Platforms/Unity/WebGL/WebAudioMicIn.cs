@@ -21,10 +21,14 @@ namespace Photon.Voice.Unity
         static Dictionary<int, WebAudioMicIn> handles = new Dictionary<int, WebAudioMicIn>();
         static int handleCnt;
 
-        [MonoPInvokeCallbackAttribute(typeof(Action))]
+        [MonoPInvokeCallbackAttribute(typeof(Action<int, int, int, int>))]
         static void createCallbackStatic(int handle, int err, int samplingRate, int channels)
         {
-            handles[handle].createCallback(err, samplingRate, channels);
+            WebAudioMicIn mic;
+            if (handles.TryGetValue(handle, out mic)) // removed in Dispose()
+            {
+                mic.createCallback(err, samplingRate, channels);
+            }
         }
 
         void createCallback(int err, int samplingRate, int channels)
@@ -44,7 +48,11 @@ namespace Photon.Voice.Unity
         [MonoPInvokeCallbackAttribute(typeof(Action<int, IntPtr, int>))]
         static void dataCallbackStatic(int handle, IntPtr p, int countFloat)
         {
-            handles[handle].dataCallback(p, countFloat);
+            WebAudioMicIn mic;
+            if (handles.TryGetValue(handle, out mic))
+            {
+                mic.dataCallback(p, countFloat);
+            }
         }
 
         void dataCallback(IntPtr p, int countFloat)
@@ -66,7 +74,7 @@ namespace Photon.Voice.Unity
         // WebAudio audio source sampling rate and channels count are not known at creation time due to asynchronicity.
         // To make SamplingRate and Channels properties available right after the creation, WebAudioMicIn returns suggested parameters
         // instead of what WebAudio source actually produces. The audio stream is resampled.
-        // Make sure that suggestedFrequency is equal to encoder frequency to avoid double reasampling.
+        // Make sure that suggestedFrequency is equal to encoder frequency to avoid double resampling.
         public WebAudioMicIn(string deviceId, int suggestedFrequency, int suggestedChannels, ILogger logger)
         {
             this.SamplingRate = suggestedFrequency;
@@ -97,6 +105,7 @@ namespace Photon.Voice.Unity
                 if (!disposed)
                 {
                     PhotonVoice_WebAudioMicIn_Stop(handle);
+                    handles.Remove(handle);
                     disposed = true;
                 }
             }

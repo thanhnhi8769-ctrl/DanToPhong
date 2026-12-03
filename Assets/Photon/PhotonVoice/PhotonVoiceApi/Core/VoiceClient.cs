@@ -502,6 +502,10 @@ namespace Photon.Voice
                     return id;
                 }
             }
+            if (!used[voiceIdLast]) // the loop above stops before checking it
+            {
+                return voiceIdLast;
+            }
             return 0;
         }
 

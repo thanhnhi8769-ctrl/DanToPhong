@@ -19,26 +19,45 @@ namespace Photon.Voice.Unity
         {
             Action<short[]> callback;
             IntPtr javaBuf;
-            public DataCallback() : base("com.exitgames.photon.audioinaec.AudioInAEC$DataCallback") { }
+            Voice.ILogger logger;
+            public DataCallback(Voice.ILogger logger) : base("com.exitgames.photon.audioinaec.AudioInAEC$DataCallback")
+            {
+                this.logger = logger;
+            }
             public void SetCallback(Action<short[]> callback, IntPtr javaBuf)
             {
                 this.callback = callback;
                 this.javaBuf = javaBuf;
             }
+            // OnData() and OnStop() are called on a Java thread: an exception propagated to Java crashes the app
             public void OnData()
             {
-                if (callback != null)
+                try
                 {
-                    //TODO: copy to LocalVoiceFramed.PushDataBufferPool element instead
-                    var buf = AndroidJNI.FromShortArray(javaBuf);
-                    cntFrame++;
-                    cntShort += buf.Length;
-                    this.callback(buf);
+                    if (callback != null)
+                    {
+                        //TODO: copy to LocalVoiceFramed.PushDataBufferPool element instead
+                        var buf = AndroidJNI.FromShortArray(javaBuf);
+                        cntFrame++;
+                        cntShort += buf.Length;
+                        this.callback(buf);
+                    }
+                }
+                catch (Exception e)
+                {
+                    logger.Log(LogLevel.Error, "[PV] AndroidAudioInAEC: OnData: {0}", e);
                 }
             }
             public void OnStop()
             {
-                AndroidJNI.DeleteGlobalRef(javaBuf);
+                try
+                {
+                    AndroidJNI.DeleteGlobalRef(javaBuf);
+                }
+                catch (Exception e)
+                {
+                    logger.Log(LogLevel.Error, "[PV] AndroidAudioInAEC: OnStop: {0}", e);
+                }
             }
             int cntFrame;
             int cntShort;
@@ -66,7 +85,7 @@ namespace Photon.Voice.Unity
             this.logger = logger;
             try
             {
-                this.callback = new DataCallback();
+                this.callback = new DataCallback(logger);
                 audioIn = new AndroidJavaObject("com.exitgames.photon.audioinaec.AudioInAEC");
                 //bool aecAvailable = audioIn.Call<bool>("AECIsAvailable");
                 int minBufSize = audioIn.Call<int>("GetMinBufferSize", SAMPLE_RATE_44100, Channels);
@@ -145,7 +164,10 @@ namespace Photon.Voice.Unity
         {
             if (audioIn != null)
             {
+                // Stop() is not idempotent: each call unregisters the receiver on a new Java thread, the 2nd unregisterReceiver() throws there
                 audioIn.Call<bool>("Stop");
+                audioIn.Dispose();
+                audioIn = null;
             }
         }
     }

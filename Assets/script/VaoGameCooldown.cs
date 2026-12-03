@@ -2,8 +2,6 @@ using System.Collections;
 using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
-using Photon.Pun;
-using Photon.Realtime;
 
 // Bộ đếm chờ giữa 2 lần vào game. Biến static nên không mất khi đổi scene.
 public static class VaoGameCooldown
@@ -23,7 +21,8 @@ public static class VaoGameCooldown
 
     public static void BatDau(float giay)
     {
-        hetHan = Mathf.Max(hetHan, Time.unscaledTime + giay);
+        float safeGiay = Mathf.Max(0f, giay);
+        hetHan = Mathf.Max(hetHan, Time.unscaledTime + safeGiay);
     }
 
     public static float ConLai
@@ -35,24 +34,9 @@ public static class VaoGameCooldown
         }
     }
 
-    // Photon đang rời phòng / ngắt kết nối / nối lại: chưa được vào game
-    public static bool PhotonDangBan
-    {
-        get
-        {
-            ClientState s = PhotonNetwork.NetworkClientState;
-            return s == ClientState.Leaving
-                || s == ClientState.Disconnecting
-                || s == ClientState.DisconnectingFromGameServer
-                || s == ClientState.DisconnectingFromMasterServer
-                || s == ClientState.ConnectingToMasterServer
-                || s == ClientState.ConnectingToGameServer;
-        }
-    }
-
     public static bool DangCho
     {
-        get { return DangDemNguoc || ConLai > 0f || PhotonDangBan; }
+        get { return DangDemNguoc || ConLai > 0f; }
     }
 }
 
@@ -74,6 +58,7 @@ public class LobbyCountdownUI : MonoBehaviour
     private bool dangKhoa = false;
     private bool dangDem = false;
     private int giayCuoi = -1;
+    private Coroutine demNguocRoutine;
 
     private void Awake()
     {
@@ -83,7 +68,20 @@ public class LobbyCountdownUI : MonoBehaviour
     private void OnEnable()
     {
         VaoGameCooldown.DangDemNguoc = false;
+        dangDem = false;
+        giayCuoi = -1;
         CapNhat(true);
+    }
+
+    private void OnDisable()
+    {
+        if (demNguocRoutine != null)
+        {
+            StopCoroutine(demNguocRoutine);
+            demNguocRoutine = null;
+        }
+        dangDem = false;
+        VaoGameCooldown.DangDemNguoc = false;
     }
 
     private void OnDestroy()
@@ -91,50 +89,62 @@ public class LobbyCountdownUI : MonoBehaviour
         VaoGameCooldown.DangDemNguoc = false;
     }
 
-    // Gọi từ nút vào game: lobby.DemNguocRoiVao(() => PhotonNetwork.LoadLevel(GameNetworkManager.LayTenSceneVaoGame()));
+    // Gọi từ nút vào game: countdown local trước khi tải scene đã chọn.
     public void DemNguocRoiVao(System.Action vaoGame)
     {
-        // LobbyManager owns the Photon synchronized countdown for a room.
-        // This local UI countdown must not race it or load a scene independently.
-        if (PhotonNetwork.InRoom || dangDem || VaoGameCooldown.DangCho) return;
-        StartCoroutine(ChayDemNguoc(vaoGame));
+        if (dangDem || VaoGameCooldown.DangCho) return;
+        if (demNguocRoutine != null)
+            StopCoroutine(demNguocRoutine);
+        demNguocRoutine = StartCoroutine(ChayDemNguoc(vaoGame));
+    }
+
+    private static string DinhDangAnToan(string template, int giay, string fallbackPrefix)
+    {
+        if (string.IsNullOrEmpty(template))
+            return $"{fallbackPrefix} {giay}s...";
+        try
+        {
+            return string.Format(template, giay);
+        }
+        catch (System.FormatException)
+        {
+            return $"{template} ({giay}s)";
+        }
     }
 
     private IEnumerator ChayDemNguoc(System.Action vaoGame)
     {
         dangDem = true;
         VaoGameCooldown.DangDemNguoc = true;
+        giayCuoi = -1;
         CapNhat(true);
 
         if (chuDemNguoc != null) chuDemNguoc.gameObject.SetActive(true);
 
+        float tongThoiGian = Mathf.Max(0f, thoiGianDemNguocTruocKhiVao);
         int giayHienThi = -1;
-        for (float t = thoiGianDemNguocTruocKhiVao; t > 0f; t -= Time.unscaledDeltaTime)
+        for (float t = tongThoiGian; t > 0f; t -= Time.unscaledDeltaTime)
         {
             int g = Mathf.CeilToInt(t);
             if (g != giayHienThi && chuDemNguoc != null)
             {
                 giayHienThi = g;
-                chuDemNguoc.text = string.Format(mauChuVao, g);
+                chuDemNguoc.text = DinhDangAnToan(mauChuVao, g, "Entering game in");
             }
             yield return null;
         }
 
-        if (PhotonNetwork.InRoom)
-        {
-            dangDem = false;
-            VaoGameCooldown.DangDemNguoc = false;
-            CapNhat(true);
-            yield break;
-        }
-
         // Giữ nút khóa tới khi scene đổi (DangDemNguoc chỉ được reset khi lobby mở lại)
-        try { vaoGame?.Invoke(); }
+        try
+        {
+            vaoGame?.Invoke();
+        }
         catch (System.Exception ex)
         {
             Debug.LogError("[LobbyCountdownUI] Could not enter the selected scene: " + ex.Message);
             dangDem = false;
             VaoGameCooldown.DangDemNguoc = false;
+            demNguocRoutine = null;
             if (chuDemNguoc != null) chuDemNguoc.text = "Could not load the scene. Please try again.";
             CapNhat(true);
             yield break;
@@ -144,6 +154,7 @@ public class LobbyCountdownUI : MonoBehaviour
         yield return new WaitForSecondsRealtime(8f);
         dangDem = false;
         VaoGameCooldown.DangDemNguoc = false;
+        demNguocRoutine = null;
         CapNhat(true);
     }
 
@@ -179,6 +190,8 @@ public class LobbyCountdownUI : MonoBehaviour
         if (giay == giayCuoi) return;
         giayCuoi = giay;
 
-        chuDemNguoc.text = giay > 0 ? string.Format(mauChu, giay) : chuDangKetNoi;
+        chuDemNguoc.text = giay > 0
+            ? DinhDangAnToan(mauChu, giay, "Please wait")
+            : chuDangKetNoi;
     }
 }

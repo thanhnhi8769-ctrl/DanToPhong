@@ -240,23 +240,42 @@ namespace POpusCodec
             inputSamplingRate = inputSamplingRateHz;
             channels = numChannels;
             handle = Wrapper.opus_encoder_create(inputSamplingRateHz, numChannels, applicationType);
-            handles[handle] = this;
             if (handle == IntPtr.Zero)
             {
                 throw new OpusException(OpusStatusCode.AllocFail, "Memory was not allocated for the encoder");
             }
 
-            EncoderDelay = encoderDelay;
-            Bitrate = bitrate;
-            UseInbandFEC = true;
-            PacketLossPercentage = 30;
+            try
+            {
+                EncoderDelay = encoderDelay;
+                Bitrate = bitrate;
+                UseInbandFEC = true;
+                PacketLossPercentage = 10;
+            }
+            catch
+            {
+                // the caller does not get this object to dispose it
+                Wrapper.opus_encoder_destroy(handle);
+                handle = IntPtr.Zero;
+                throw;
+            }
+
+            lock (handles)
+            {
+                handles[handle] = this;
+            }
         }
 
         // async Encoder support
         [MonoPInvokeCallbackAttribute(typeof(Action<IntPtr, IntPtr, int>))]
         static public void DataCallbackStatic(IntPtr handle, IntPtr p, int count)
         {
-            if (handles.TryGetValue(handle, out var obj))
+            OpusEncoder obj;
+            lock (handles)
+            {
+                handles.TryGetValue(handle, out obj);
+            }
+            if (obj != null)
             {
                 obj.dataCallback(p, count);
             }
@@ -302,7 +321,10 @@ namespace POpusCodec
         {
             if (handle != IntPtr.Zero)
             {
-                handles.Remove(handle);
+                lock (handles) // Dispose() runs on the encoder thread
+                {
+                    handles.Remove(handle);
+                }
                 Wrapper.opus_encoder_destroy(handle);
                 handle = IntPtr.Zero;
             }

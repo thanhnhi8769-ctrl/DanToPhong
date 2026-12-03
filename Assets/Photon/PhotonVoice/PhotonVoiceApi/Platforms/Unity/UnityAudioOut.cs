@@ -20,6 +20,10 @@ namespace Photon.Voice.Unity
         override public void OutCreate(int frequency, int channels, int bufferSamples)
         {
             this.source.loop = true;
+            if (this.clip != null) // Start() without Stop()
+            {
+                Object.Destroy(this.clip);
+            }
             // Streaming clips produce too long delays, we use normal clips and SetData() to update them.
             // The newly created clip may contain non-zero data (e.g. from previously created clip initialized with pcmreadercallback).
             // Initialize it with zeros in pcmreadercallback instead of SetData to avoid allocation of a large 0 array.
@@ -40,7 +44,10 @@ namespace Photon.Voice.Unity
         override public void Stop()
         {
             base.Stop();
-            this.source.Stop();
+            if (this.source != null) // may be destroyed
+            {
+                this.source.Stop();
+            }
 
             if (this.clip != null)
             {

@@ -16,6 +16,9 @@ namespace Photon.Voice.FMOD
         FMODLib.Sound sound;
         FMODLib.Channel channel;
         FMODLib.SOUND_FORMAT soundFormat;
+        // OutWrite() is called on the decoder and main threads, Stop() releases the sound on the main thread
+        readonly object outWriteLock = new object();
+        bool stopped;
 
         public FMODLib.Sound Sound { get { return sound; } }
         public FMODLib.Channel Channel { get { return channel; } }
@@ -46,6 +49,7 @@ namespace Photon.Voice.FMOD
         {
             this.channels = channels;
             this.frequency = samplingRate;
+            this.stopped = false;
 
             FMODLib.RESULT res;
             FMODLib.CREATESOUNDEXINFO exinfo = new FMODLib.CREATESOUNDEXINFO();
@@ -91,46 +95,49 @@ namespace Photon.Voice.FMOD
 
         override public void OutWrite(T[] frame, int offsetSamples)
         {
-            if (Error != null)
+            lock (outWriteLock)
             {
-                return;
-            }
-            FMODLib.RESULT res;
-
-            IntPtr ptr1, ptr2;
-            uint len1, len2;
-            res = sound.@lock((uint)(offsetSamples * sizeofT * channels), (uint)(frame.Length * sizeofT), out ptr1, out ptr2, out len1, out len2);
-            if (res != FMODLib.RESULT.OK)
-            {
-                Error = "failed to lock sound buffer: " + res;
-                logger.Log(LogLevel.Error, logPrefix + Error);
-                return;
-            }
-
-            int len1T = (int)len1 / sizeofT;
-            int len2T = (int)len2 / sizeofT;
-            if (soundFormat == FMODLib.SOUND_FORMAT.PCM16)
-            {
-                Marshal.Copy(frame as short[], 0, ptr1, len1T);
-                if (ptr2 != IntPtr.Zero)
+                if (Error != null || stopped)
                 {
-                    Marshal.Copy(frame as short[], len1T, ptr2, len2T);
+                    return;
                 }
-            }
-            else if (soundFormat == FMODLib.SOUND_FORMAT.PCMFLOAT)
-            {
-                Marshal.Copy(frame as float[], 0, ptr1, len1T);
-                if (ptr2 != IntPtr.Zero)
-                {
-                    Marshal.Copy(frame as float[], len1T, ptr2, len2T);
-                }
-            }
+                FMODLib.RESULT res;
 
-            res = sound.unlock(ptr1, ptr2, len1, len2);
-            if (res != FMODLib.RESULT.OK)
-            {
-                Error = "failed to unlock sound buffer: " + res;
-                logger.Log(LogLevel.Error, logPrefix + Error);
+                IntPtr ptr1, ptr2;
+                uint len1, len2;
+                res = sound.@lock((uint)(offsetSamples * sizeofT * channels), (uint)(frame.Length * sizeofT), out ptr1, out ptr2, out len1, out len2);
+                if (res != FMODLib.RESULT.OK)
+                {
+                    Error = "failed to lock sound buffer: " + res;
+                    logger.Log(LogLevel.Error, logPrefix + Error);
+                    return;
+                }
+
+                int len1T = (int)len1 / sizeofT;
+                int len2T = (int)len2 / sizeofT;
+                if (soundFormat == FMODLib.SOUND_FORMAT.PCM16)
+                {
+                    Marshal.Copy(frame as short[], 0, ptr1, len1T);
+                    if (ptr2 != IntPtr.Zero)
+                    {
+                        Marshal.Copy(frame as short[], len1T, ptr2, len2T);
+                    }
+                }
+                else if (soundFormat == FMODLib.SOUND_FORMAT.PCMFLOAT)
+                {
+                    Marshal.Copy(frame as float[], 0, ptr1, len1T);
+                    if (ptr2 != IntPtr.Zero)
+                    {
+                        Marshal.Copy(frame as float[], len1T, ptr2, len2T);
+                    }
+                }
+
+                res = sound.unlock(ptr1, ptr2, len1, len2);
+                if (res != FMODLib.RESULT.OK)
+                {
+                    Error = "failed to unlock sound buffer: " + res;
+                    logger.Log(LogLevel.Error, logPrefix + Error);
+                }
             }
         }
 
@@ -138,7 +145,11 @@ namespace Photon.Voice.FMOD
         override public void Stop()
         {
             base.Stop();
-            sound.release();
+            lock (outWriteLock)
+            {
+                stopped = true;
+                sound.release();
+            }
         }
 
         public string Error { get; private set; }
@@ -159,6 +170,7 @@ namespace Photon.Voice.FMOD
         int evLength = 0;
         long evPrevPos = 0;
         long evLoopCnt = 0;
+        readonly object evPosLock = new object();
 
         override public long OutPos
         {
@@ -170,24 +182,28 @@ namespace Photon.Voice.FMOD
                 }
                 else
                 {
-                    fmodEvent.getTimelinePosition(out int tp);
-                    if (evPrevPos > tp)
+                    lock (evPosLock) // called on the decoder and main threads, loop detection must be atomic
                     {
-                        evLoopCnt++;
+                        fmodEvent.getTimelinePosition(out int tp);
+                        if (evPrevPos > tp)
+                        {
+                            evLoopCnt++;
+                        }
+                        evPrevPos = tp;
+                        long tp1 = evLength * evLoopCnt + tp;
+                        return tp1 * this.frequency / 1000;
                     }
-                    evPrevPos = tp;
-                    long tp1 = evLength * evLoopCnt + tp;
-                    return tp1 * this.frequency / 1000;
                 }
             }
         }
 
-        static int instCnt = 0;
+        static int instCnt = 1; // 0 is the event's default (not set) user data
         static Dictionary<int, AudioOutEvent<T>> instTable = new Dictionary<int, AudioOutEvent<T>>();
+        // the native side keeps only a pointer to the delegate: keep it alive
+        static readonly FMODLib.Studio.EVENT_CALLBACK eventCallback = FMODEventCallback;
 
         override public void OutStart()
         {
-            fmodEvent.setCallback(FMODEventCallback);
             IntPtr ud;
             lock (instTable)
             {
@@ -196,7 +212,8 @@ namespace Photon.Voice.FMOD
                 instCnt++;
             }
 
-            fmodEvent.setUserData(ud);
+            fmodEvent.setUserData(ud); // before setCallback() for the callback to find this instance
+            fmodEvent.setCallback(eventCallback);
 
             fmodEvent.getDescription(out FMODLib.Studio.EventDescription d);
             d.getLength(out evLength);
@@ -256,8 +273,11 @@ namespace Photon.Voice.FMOD
 
         override public void Stop()
         {
-            base.Stop();
+            // the event owned by this instance (created per Speaker playback) stops playing the sound before base.Stop() releases it
             fmodEvent.setCallback(null);
+            fmodEvent.stop(FMODLib.Studio.STOP_MODE.IMMEDIATE);
+            fmodEvent.release();
+            base.Stop();
             lock (instTable)
             {
                 foreach (var i in instTable)

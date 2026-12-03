@@ -91,7 +91,12 @@ namespace Photon.Voice
         // isLocalPlayer is required only for VoiceClient.RoundTripTime calculation
         internal void onVoiceEvent(object content0, int channelId, int playerId, bool isLocalPlayer)
         {
-            object[] content = (object[])content0;
+            object[] content = content0 as object[];
+            if (content == null || content.Length < 3 || !(content[0] is byte) || !(content[1] is byte))
+            {
+                logger.Log(LogLevel.Warning, "[PV] onVoiceEvent: malformed event dropped");
+                return;
+            }
             if ((byte)content[0] == (byte)0)
             {
                 switch ((byte)content[1])
@@ -111,7 +116,12 @@ namespace Photon.Voice
             {
                 byte voiceId = (byte)content[0];
                 ushort evNumber = (byte)content[1];
-                byte[] receivedBytes = (byte[])content[2];
+                byte[] receivedBytes = content[2] as byte[];
+                if (receivedBytes == null || content.Length > 3 && !(content[3] is byte) || content.Length > 4 && !(content[4] is byte) || content.Length > 5 && !(content[5] is byte))
+                {
+                    logger.Log(LogLevel.Warning, "[PV] onVoiceEvent: malformed event dropped");
+                    return;
+                }
                 FrameFlags flags = 0;
                 if (content.Length > 3)
                 {
@@ -134,19 +144,42 @@ namespace Photon.Voice
 
         private void onVoiceInfo(int channelId, int playerId, object payload)
         {
-            foreach (var el in (object[])payload)
+            var voiceInfos = payload as object[];
+            if (voiceInfos == null)
             {
-                var h = (Dictionary<byte, Object>)el;
-                byte voiceId = (byte)h[(byte)EventParam.VoiceId];
-                h.TryGetValue((byte)EventParam.EventBufferSize, out var eventBufferSize); // may be not present in the info from old client
-                var info = createVoiceInfoFromEventPayload(h);
-                voiceClient.onVoiceInfo(channelId, playerId, voiceId, eventBufferSize == null ? 0 : (int)eventBufferSize, info);
+                logger.Log(LogLevel.Warning, "[PV] onVoiceInfo: malformed event dropped");
+                return;
+            }
+            foreach (var el in voiceInfos)
+            {
+                byte voiceId;
+                int eventBufferSize;
+                VoiceInfo info;
+                try
+                {
+                    var h = (Dictionary<byte, Object>)el;
+                    voiceId = (byte)h[(byte)EventParam.VoiceId];
+                    h.TryGetValue((byte)EventParam.EventBufferSize, out var ebs); // may be not present in the info from old client
+                    eventBufferSize = ebs == null ? 0 : (int)ebs;
+                    info = createVoiceInfoFromEventPayload(h);
+                }
+                catch (Exception)
+                {
+                    logger.Log(LogLevel.Warning, "[PV] onVoiceInfo: malformed voice info dropped");
+                    continue;
+                }
+                voiceClient.onVoiceInfo(channelId, playerId, voiceId, eventBufferSize, info);
             }
         }
 
         private void onVoiceRemove(int channelId, int playerId, object payload)
         {
-            var voiceIds = (byte[])payload;
+            var voiceIds = payload as byte[];
+            if (voiceIds == null)
+            {
+                logger.Log(LogLevel.Warning, "[PV] onVoiceRemove: malformed event dropped");
+                return;
+            }
             voiceClient.onVoiceRemove(playerId, voiceIds);
         }
 

@@ -396,7 +396,7 @@ namespace Photon.Voice
         {
             if ((flags & FrameFlags.Config) != 0)
             {
-                if (configFrame != null)
+                if (configFrame.Array != null)
                 {
                     if (configFrame.SequenceEqual(compressed))
                     {
@@ -904,6 +904,33 @@ return;
 
         internal void receiveBytes(ref FrameBuffer receivedBytes, ushort evNumber)
         {
+            // Dispose() sets 'disposed' and then waits while 'receiving' > 0: the order of the increment and the check below makes one of them see the other
+            Interlocked.Increment(ref receiving);
+            try
+            {
+                if (disposed)
+                {
+                    // nothing releases the frames stored in a disposed voice
+                    return;
+                }
+                receiveBytesImpl(ref receivedBytes, evNumber);
+            }
+            finally
+            {
+                // also if receiveBytesImpl() throws, otherwise Dispose() waits forever
+                Interlocked.Decrement(ref receiving);
+            }
+        }
+
+        private void receiveBytesImpl(ref FrameBuffer receivedBytes, ushort evNumber)
+        {
+            // evNumber comes from the wire and indexes the ring buffers below: reject it before any slot is locked
+            if (evNumber >= EV_BUF_SIZE)
+            {
+                logDrop(LogPrefix + " ev#" + evNumber + " fr#" + receivedBytes.FrameNum + " event number is out of ring buffer range " + EV_BUF_SIZE + ", dropped");
+                return;
+            }
+
             if (receivedBytes.IsConfig)
             {
                 if ((receivedBytes.Flags & FrameFlags.MaskFrag) != 0)
@@ -938,6 +965,27 @@ return;
 
             if (receivedBytes.IsFEC)
             {
+                // the recovery info is read from the buffer end here and in recoverLostEvent(): [..., frNumber, flags, size_lsb, size_msb, xor_start_ev_lsb, (xor_start_ev_msb)] (see LocalVoice.FEC_INFO_SIZE())
+                int fecInfoSize = EV_BUF_SIZE > 256 ? 6 : 5;
+                if (receivedBytes.Array == null || receivedBytes.Length < fecInfoSize)
+                {
+                    logDrop(LogPrefix + " ev#" + evNumber + " FEC event is too short: " + receivedBytes.Length + " < " + fecInfoSize + ", dropped");
+                    return;
+                }
+
+                // [..., flags, size_lsb, size_msb, xor_start_ev_lsb, (xor_start_ev_msb) ]
+                ushort xorStartEvNum = receivedBytes.Array[receivedBytes.Offset + receivedBytes.Length - 1];
+                if (EV_BUF_SIZE > 256) // backward compatibility
+                {
+                    xorStartEvNum = (ushort)(receivedBytes.Array[receivedBytes.Offset + receivedBytes.Length - 2] + (xorStartEvNum << 8)); // xorStartEvNum becomes msb
+                }
+                // it indexes fecXoredEvents below and eventQueue in recoverLostEvent(): reject it before the event is stored
+                if (xorStartEvNum >= EV_BUF_SIZE)
+                {
+                    logDrop(LogPrefix + " ev#" + evNumber + " FEC xor start event number is out of ring buffer range: " + xorStartEvNum + " >= " + EV_BUF_SIZE + ", dropped");
+                    return;
+                }
+
                 // store the event in FEC events queue
                 while (Interlocked.Exchange(ref fecQueueLock[evNumber], 1) == 1) ; // lock single slot for writing
                 fecQueue[evNumber].Release(); // unprocessed frame may be in the slot
@@ -948,12 +996,6 @@ return;
                 receivedBytes.Retain();
 
                 // fill xored events array at indexes from xor_start_ev to evNumber - 1 (see sendFrameEvent)
-                // [..., flags, size_lsb, size_msb, xor_start_ev_lsb, (xor_start_ev_msb) ]
-                ushort xorStartEvNum = receivedBytes.Array[receivedBytes.Offset + receivedBytes.Length - 1];
-                if (EV_BUF_SIZE > 256) // backward compatibility
-                {
-                    xorStartEvNum = (ushort)(receivedBytes.Array[receivedBytes.Offset + receivedBytes.Length - 2] + (xorStartEvNum << 8)); // xorStartEvNum becomes msb
-                }
                 for (ushort i = xorStartEvNum; i != evNumber; i = (ushort)((i + 1) % EV_BUF_SIZE))
                 {
                     fecXoredEvents[i] = evNumber;
@@ -974,7 +1016,7 @@ return;
 
                 if ((receivedBytes.Flags & FrameFlags.EndOfStream) != 0)
                 {
-                    flushingFrameNum = evNumber;
+                    flushingFrameNum = receivedBytes.FrameNum;
                 }
 
                 // there is no synchronization between multiple receiving threads, so the value can be > FEC_EVENT_TIMEOUT_INF, but with a reasonable number of threads this is not a problem
@@ -1020,6 +1062,8 @@ return;
 
                 if (!threadingEnabled)
                 {
+                    // not counted while decoding: the decoder output may dispose this voice on this thread, and Dispose() would wait forever
+                    Interlocked.Decrement(ref receiving);
                     try
                     {
                         decodeQueue();
@@ -1027,15 +1071,27 @@ return;
                     catch (Exception e)
                     {
                         voiceClient.logger.Log(LogLevel.Error, LogPrefix + ": Exception in receiveBytes: " + e);
-                        Interlocked.Decrement(ref receiving);
                         Dispose();
                     }
+                    Interlocked.Increment(ref receiving); // balances the decrement below
                 }
                 receiveSpacingProfile.Update(false, (receivedBytes.Flags & FrameFlags.EndOfStream) != 0);
             }
+        }
 
-            // decrementing after Dispose() does not hurt
-            Interlocked.Decrement(ref receiving);
+        // Drop diagnostics: the first drop is logged as a warning, the rest at debug level to keep a misbehaving sender from flooding the log.
+        bool dropWarningLogged;
+        void logDrop(string msg)
+        {
+            if (!dropWarningLogged)
+            {
+                dropWarningLogged = true;
+                this.voiceClient.logger.Log(LogLevel.Warning, msg + " (further drops for this voice are logged at Debug level)");
+            }
+            else if (voiceClient.logger.Level >= LogLevel.Debug)
+            {
+                this.voiceClient.logger.Log(LogLevel.Debug, msg);
+            }
         }
 
         FrameBuffer[] eventQueue;
@@ -1204,7 +1260,8 @@ return false;
                 if (i != lostEvNum) // all but lost
                 {
                     var xf = eventQueue[i];
-                    for (int j = 0; j < xf.Length; j++)
+                    int n = Math.Min(xf.Length, fecEv.Length); // prevent a malformed event from writing past the buffer
+                    for (int j = 0; j < n; j++)
                     {
                         fecEv.Array[fecEv.Offset + j] ^= xf.Array[xf.Offset + j];
                     }
@@ -1289,10 +1346,15 @@ return 0;
                 fragmentDetected = true;
                 bool incomplete = false; // some fragments lost
 
-                ushort fragCount = begEv.Array[begEv.Offset + begEv.Length - 1]; // the count of fragments is in the last byte or last 2 bytes
-                if (EV_BUF_SIZE > 256) // backward compatibility
+                int fragCountSize = EV_BUF_SIZE > 256 ? 2 : 1; // backward compatibility
+                ushort fragCount = 0; // an event too short to hold the count is treated as corrupted below
+                if (begEv.Length >= fragCountSize)
                 {
-                    fragCount = (ushort)(begEv.Array[begEv.Offset + begEv.Length - 2] + (fragCount << 8)); // fragCount becomes msb
+                    fragCount = begEv.Array[begEv.Offset + begEv.Length - 1]; // the count of fragments is in the last byte or last 2 bytes
+                    if (fragCountSize == 2)
+                    {
+                        fragCount = (ushort)(begEv.Array[begEv.Offset + begEv.Length - 2] + (fragCount << 8)); // fragCount becomes msb
+                    }
                 }
                 if (fragCount == 0)
                 {
@@ -1301,13 +1363,17 @@ return 0;
 
 return 1;
                 }
+                // fragments occupy consecutive ring slots, so a count above the ring size cannot be valid; it would also size the assembly buffer from untrusted input
+                if (fragCount > EV_BUF_SIZE)
+                {
+                    logDrop(LogPrefix + " ev#" + begEvNum + " fr#" + begEv.FrameNum + " c#" + fragCount + " 1st event corrupted: fragments count exceeds ring buffer size " + EV_BUF_SIZE + ", dropped");
+                    Interlocked.Exchange(ref eventQueueLock[begEvNum], 0);           // unlock frame 1st event
+
+return 1;
+                }
 
                 // - last byte or 2 with count, all fragments but the last are of this size
-                int begEvPayloadSize = begEv.Length - 1;
-                if (EV_BUF_SIZE > 256) // backward compatibility
-                {
-                    begEvPayloadSize = begEvPayloadSize - 1;
-                }
+                int begEvPayloadSize = begEv.Length - fragCountSize;
 
                 int maxPayloadSize = begEvPayloadSize * fragCount;
 
@@ -1317,6 +1383,9 @@ return 1;
 
                 // read 1st fragment
                 Array.Copy(begEv.Array, begEv.Offset, fragmented, 0, begEvPayloadSize);
+                // begEv refers to the slot: it can be overwritten by the receiving thread once unlocked
+                var begFlags = begEv.Flags;
+                var begFrameNum = begEv.FrameNum;
                 Interlocked.Exchange(ref eventQueueLock[begEvNum], 0);           // unlock frame 1st event
 
                 int payloadSize = begEvPayloadSize;
@@ -1334,7 +1403,7 @@ return 1;
                         processLostEvent(fragEvNum, ref fragEv);
                     }
 
-                    if (fragEv.FrameNum == begEv.FrameNum && (fragEv.Flags & FrameFlags.FragNotBeg) != 0) // intermediate or last fragment
+                    if (fragEv.FrameNum == begFrameNum && (fragEv.Flags & FrameFlags.FragNotBeg) != 0) // intermediate or last fragment
                     {
                         int fragEvLength = fragEv.Length < begEvPayloadSize ? fragEv.Length : begEvPayloadSize; // normally all lenghts are 'begEvPayloadSize' except for the last which can be smaller
                         Array.Copy(fragEv.Array, fragEv.Offset, fragmented, payloadSize, fragEvLength);
@@ -1347,20 +1416,20 @@ return 1;
                         incomplete = true;
                         Array.Clear(fragmented, payloadSize, begEvPayloadSize);
                         payloadSize += begEvPayloadSize;
-                        if (voiceClient.logger.Level >= LogLevel.Trace) voiceClient.logger.Log(LogLevel.Trace, LogPrefix + " ev#" + begEvNum + " fr#" + begEv.FrameNum + " c#" + fragCount + " Fragmented segment zeroed due to invalid fragment ev#" + fragEvNum + " fr#" + fragEv.FrameNum + ", flags:" + fragEv.Flags + (fragEv.Array == null ? " NULL" : ""));
+                        if (voiceClient.logger.Level >= LogLevel.Trace) voiceClient.logger.Log(LogLevel.Trace, LogPrefix + " ev#" + begEvNum + " fr#" + begFrameNum + " c#" + fragCount + " Fragmented segment zeroed due to invalid fragment ev#" + fragEvNum + " fr#" + fragEv.FrameNum + ", flags:" + fragEv.Flags + (fragEv.Array == null ? " NULL" : ""));
                     }
 
                     Interlocked.Exchange(ref eventQueueLock[fragEvNum], 0);       // unlock fragment slot
                 }
 
-                FrameBuffer fragFrame = new FrameBuffer(fragmented, 0, payloadSize, begEv.Flags, begEv.FrameNum, disposer);
+                FrameBuffer fragFrame = new FrameBuffer(fragmented, 0, payloadSize, begFlags, begFrameNum, disposer);
 
                 this.voiceClient.FramesReceivedFragmented++;
                 if (incomplete)
                 {
                     this.voiceClient.FramesFragPart++;
                 }
-                if (voiceClient.logger.Level >= LogLevel.Trace) voiceClient.logger.Log(LogLevel.Trace, LogPrefix + " DEC ev#" + begEvNum + " fr#" + fragFrame.FrameNum + " c#" + fragCount + " Fragmented assembled from events " + begEvNum + "-" + (ushort)((begEvNum + fragCount - 1) % EV_BUF_SIZE) + ", size: " + payloadSize + ", flags: " + begEv.Flags);
+                if (voiceClient.logger.Level >= LogLevel.Trace) voiceClient.logger.Log(LogLevel.Trace, LogPrefix + " DEC ev#" + begEvNum + " fr#" + fragFrame.FrameNum + " c#" + fragCount + " Fragmented assembled from events " + begEvNum + "-" + (ushort)((begEvNum + fragCount - 1) % EV_BUF_SIZE) + ", size: " + payloadSize + ", flags: " + begFlags);
 
                 decoderInputPartial(ref fragFrame);
                 fragFrame.Release();

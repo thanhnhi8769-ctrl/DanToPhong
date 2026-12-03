@@ -7,9 +7,11 @@ TagManager:
   - ground
   - CheckPoint
   - WinPoint
+  - Sea_Plane
   - Bullet
   - Obstacle
   - Ground
+  - Water
   layers:
   - Default
   - TransparentFX

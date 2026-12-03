@@ -1,13 +1,10 @@
-using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
-using Photon.Pun;
-using Photon.Realtime;
-using Hashtable = ExitGames.Client.Photon.Hashtable;
+using TMPro;
 
 public class ButtonFx : MonoBehaviour,
     IPointerEnterHandler, IPointerExitHandler, IPointerDownHandler, IPointerUpHandler
@@ -33,7 +30,6 @@ public class ButtonFx : MonoBehaviour,
         Graphic nen = GetComponent<Graphic>();
         if (nen != null)
         {
-            // Use a dedicated effect so authored outline/material settings remain intact.
             vien = gameObject.AddComponent<Outline>();
             vien.effectDistance = new Vector2(2f, -2f);
             vien.effectColor = new Color(1f, 1f, 1f, 0.35f);
@@ -81,6 +77,8 @@ public class ButtonFx : MonoBehaviour,
 
 public class SelectManager : MonoBehaviour
 {
+    public static bool RoomSelectionConfirmed { get; private set; }
+
     [System.Serializable]
     public class MapOption
     {
@@ -112,8 +110,8 @@ public class SelectManager : MonoBehaviour
     public Vector2 mapPreviewSize = new Vector2(400f, 225f);
 
     [Header("Giao dien UI")]
-    public TMPro.TMP_Text itemNameText;
-    public TMPro.TMP_Text warningText;
+    public TMP_Text itemNameText;
+    public TMP_Text warningText;
     public Button confirmButton;
 
     public float doHaChuTenXe = 40f;
@@ -123,8 +121,8 @@ public class SelectManager : MonoBehaviour
     public bool hieuUngNut = true;
 
     [Header("Navigation")]
-    public string tenSceneLobby = "LobbyScene";
-    public string tenSceneMenu = "menu";
+    public string tenSceneLobby = SceneNames.Lobby;
+    public string tenSceneMenu = SceneNames.Menu;
 
     private const string TAB_SCOOTER = "Scooter";
 
@@ -154,16 +152,6 @@ public class SelectManager : MonoBehaviour
 
     private LineRenderer lrVienHop;
     private float thoiDiemKiemTraVaiTro;
-    private Canvas cachedCanvas;
-
-    // FIX: xóa scene đồng bộ cũ (SelectScene) khỏi Room để Lobby không bị PUN kéo ngược về Select
-    private void XoaSceneDongBoCuTrongPhong()
-    {
-        if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient && PhotonNetwork.CurrentRoom != null)
-        {
-            PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable { { "curScn", null } });
-        }
-    }
 
     private void DamBaoEventSystemHoatDong()
     {
@@ -186,14 +174,11 @@ public class SelectManager : MonoBehaviour
     private void Start()
     {
         Time.timeScale = 1f;
-        PhotonNetwork.AutomaticallySyncScene = false;
-        XoaSceneDongBoCuTrongPhong(); // FIX
+        RoomSelectionConfirmed = false;
         DamBaoEventSystemHoatDong();
 
         if (VehicleCatalog.Count <= 0)
         {
-            if (PhotonNetwork.InRoom && PhotonNetwork.LocalPlayer != null)
-                PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable { { "DangChonXe", false } });
             if (warningText != null)
             {
                 warningText.gameObject.SetActive(true);
@@ -205,15 +190,6 @@ public class SelectManager : MonoBehaviour
         }
 
         cam = Camera.main;
-        cachedCanvas = FindFirstObjectByType<Canvas>();
-
-        if (PhotonNetwork.InRoom && PhotonNetwork.LocalPlayer != null)
-        {
-            PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable
-            {
-                { "DangChonXe", true }
-            });
-        }
 
         ButtonFx.MauChung = Color.white;
         tenCacMauXe = VehicleCatalog.GetAllNames();
@@ -233,7 +209,7 @@ public class SelectManager : MonoBehaviour
             }
         }
 
-        laChuPhong = !PhotonNetwork.InRoom || PhotonNetwork.IsMasterClient;
+        laChuPhong = string.IsNullOrWhiteSpace(LauncherArgs.Room) || LauncherArgs.IsRoomHost;
 
         bool coMap = laChuPhong && maps != null && maps.Length > 0;
         hopViTriHT = coMap ? hopViTri : hopViTriMotVat;
@@ -243,18 +219,12 @@ public class SelectManager : MonoBehaviour
         if (!VehicleCatalog.IsOwned(scooterIndex))
             scooterIndex = TimXeDauTienDaSoHuu();
 
-        if (PhotonNetwork.InRoom &&
-            PhotonNetwork.LocalPlayer != null &&
-            PhotonNetwork.LocalPlayer.CustomProperties.TryGetValue("Scooter", out object xeTrongPhong))
-        {
-            int indexPhoton = System.Convert.ToInt32(xeTrongPhong);
-            if (indexPhoton >= 0 && indexPhoton < VehicleCatalog.Count && VehicleCatalog.IsOwned(indexPhoton))
-                scooterIndex = indexPhoton;
-        }
-
         scooterIndex = Mathf.Clamp(scooterIndex, 0, VehicleCatalog.Count - 1);
 
-        string savedMap = PlayerInventory.GetSelectedMap();
+        string savedMap = !string.IsNullOrWhiteSpace(LauncherArgs.Room) &&
+            !string.IsNullOrWhiteSpace(LauncherArgs.RoomMap)
+                ? LauncherArgs.RoomMap
+                : PlayerInventory.GetSelectedMap();
         if (maps != null)
         {
             for (int i = 0; i < maps.Length; i++)
@@ -276,56 +246,9 @@ public class SelectManager : MonoBehaviour
             Debug.LogError("[SelectManager] Không tìm thấy Prefab 'Resources/Scooter'!");
 
         if (laChuPhong) TaoUIChonMap();
-        DongBoLopHienThiUI();
 
         SelectTab(TAB_SCOOTER);
         CapNhatGiaoDien();
-    }
-
-    private float thoiDiemDongBoUI;
-
-    private void LateUpdate()
-    {
-        if (Time.unscaledTime < thoiDiemDongBoUI) return;
-        thoiDiemDongBoUI = Time.unscaledTime + 0.25f;
-        DongBoLopHienThiUI();
-    }
-
-    private void DongBoLopHienThiUI()
-    {
-        if (cachedCanvas == null) cachedCanvas = FindFirstObjectByType<Canvas>();
-        if (cachedCanvas == null) return;
-
-        Transform root = cachedCanvas.rootCanvas.transform;
-        bool bangHuongDanDangMo = false;
-
-        foreach (Image img in root.GetComponentsInChildren<Image>(false))
-        {
-            if (img == null || img.GetComponent<Button>() != null) continue;
-            if (mapPickerGO != null && img.transform.IsChildOf(mapPickerGO.transform)) continue;
-
-            RectTransform rt = img.rectTransform;
-            if (rt.anchorMin == Vector2.zero && rt.anchorMax == Vector2.one) continue;
-
-            if (rt.rect.width > 500f && rt.rect.height > 300f)
-            {
-                bangHuongDanDangMo = true;
-
-                Color c = img.color;
-                if (c.r > 0.55f && c.g > 0.55f && c.b > 0.55f)
-                    img.color = new Color(0.10f, 0.12f, 0.16f, 0.96f);
-            }
-        }
-
-        if (mapPickerGO != null)
-        {
-            bool nenHienMap = laChuPhong && maps != null && maps.Length > 0 && !bangHuongDanDangMo;
-            if (mapPickerGO.activeSelf != nenHienMap)
-                mapPickerGO.SetActive(nenHienMap);
-
-            if (nenHienMap && mapPickerGO.transform.GetSiblingIndex() != root.childCount - 1)
-                mapPickerGO.transform.SetAsLastSibling();
-        }
     }
 
     private GameObject LayHoacTaoXe(int index)
@@ -429,7 +352,7 @@ public class SelectManager : MonoBehaviour
         if (Time.unscaledTime < thoiDiemKiemTraVaiTro) return;
         thoiDiemKiemTraVaiTro = Time.unscaledTime + 0.5f;
 
-        bool moi = !PhotonNetwork.InRoom || PhotonNetwork.IsMasterClient;
+        bool moi = string.IsNullOrWhiteSpace(LauncherArgs.Room) || LauncherArgs.IsRoomHost;
         if (moi == laChuPhong) return;
 
         laChuPhong = moi;
@@ -438,7 +361,6 @@ public class SelectManager : MonoBehaviour
         {
             if (mapPickerGO == null) TaoUIChonMap();
             else mapPickerGO.SetActive(true);
-            DongBoLopHienThiUI();
         }
         else
         {
@@ -583,7 +505,7 @@ public class SelectManager : MonoBehaviour
             GanHieuUngNut(btn);
 
             string tenBtn = btn.gameObject.name.ToLower();
-            TMPro.TMP_Text tmp = btn.GetComponentInChildren<TMPro.TMP_Text>(true);
+            TMP_Text tmp = btn.GetComponentInChildren<TMP_Text>(true);
             Text uguiTxt = btn.GetComponentInChildren<Text>(true);
             string label = (tmp != null ? tmp.text : (uguiTxt != null ? uguiTxt.text : "")).Trim().ToUpper();
 
@@ -682,13 +604,8 @@ public class SelectManager : MonoBehaviour
         mapIndex = (mapIndex + huong + maps.Length) % maps.Length;
         CapNhatMap();
 
-        if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient && PhotonNetwork.CurrentRoom != null)
-        {
-            PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable
-            {
-                { "Map", maps[mapIndex].sceneName }
-            });
-        }
+        if (string.IsNullOrWhiteSpace(LauncherArgs.Room))
+            PlayerInventory.SetSelectedMap(maps[mapIndex].sceneName);
     }
 
     private Text TaoText(Transform cha, string ten, Vector2 viTri, Vector2 kichThuoc, int coChu = 20)
@@ -920,7 +837,7 @@ public class SelectManager : MonoBehaviour
         return null;
     }
 
-    public void ConfirmSelection()
+    public async void ConfirmSelection()
     {
         if (VehicleCatalog.Count <= 0)
         {
@@ -931,7 +848,9 @@ public class SelectManager : MonoBehaviour
             }
             return;
         }
-        Debug.Log($"[SelectManager] CLICK CONFIRM! index={scooterIndex}, owned={VehicleCatalog.IsOwned(scooterIndex)}, inRoom={PhotonNetwork.InRoom}, lobby={tenSceneLobby}");
+
+        bool inRoom = !string.IsNullOrWhiteSpace(LauncherArgs.Room);
+        Debug.Log($"[SelectManager] Confirm index={scooterIndex}, owned={VehicleCatalog.IsOwned(scooterIndex)}, inRoom={inRoom}, lobby={tenSceneLobby}");
         if (dangChuyenScene) return;
 
         if (!VehicleCatalog.IsOwned(scooterIndex))
@@ -953,52 +872,86 @@ public class SelectManager : MonoBehaviour
             }
         }
 
+        dangChuyenScene = true;
+        RoomSelectionConfirmed = false;
+        bool laChuPhongHienTai = inRoom && LauncherArgs.IsRoomHost;
+        string selectedMap = string.Empty;
+
+        if (inRoom)
+        {
+            if (!ServerClient.Ready && !await ServerClient.ConnectAsync())
+            {
+                RejectSelection("Could not connect to the room server. Try again.");
+                return;
+            }
+
+            Resp carResponse = await ServerClient.CallAsync(new Req
+            {
+                command = "ROOM_SET_CAR",
+                vehicleIndex = scooterIndex
+            });
+            if (carResponse == null || !carResponse.success)
+            {
+                RejectSelection(carResponse != null ? carResponse.message : "The server could not save your room vehicle.");
+                return;
+            }
+
+            if (laChuPhongHienTai)
+            {
+                if (maps == null || maps.Length == 0 || mapIndex >= maps.Length || maps[mapIndex] == null)
+                {
+                    RejectSelection("The selected map is unavailable.");
+                    return;
+                }
+
+                selectedMap = maps[mapIndex].sceneName;
+                if (string.IsNullOrWhiteSpace(selectedMap) || !Application.CanStreamedLevelBeLoaded(selectedMap))
+                {
+                    RejectSelection($"MAP '{selectedMap}' IS NOT INCLUDED IN THIS BUILD.");
+                    return;
+                }
+
+                Resp mapResponse = await ServerClient.CallAsync(new Req
+                {
+                    command = "ROOM_SET_MAP",
+                    mapName = selectedMap
+                });
+                if (mapResponse == null || !mapResponse.success)
+                {
+                    RejectSelection(mapResponse != null ? mapResponse.message : "The server could not save the room map.");
+                    return;
+                }
+                PlayerInventory.SetSelectedMap(selectedMap);
+            }
+        }
+
         if (!VehicleCatalog.SelectVehicle(scooterIndex))
         {
-            if (warningText != null)
-            {
-                warningText.gameObject.SetActive(true);
-                warningText.text = "COULD NOT SAVE THIS SCOOTER. PLEASE TRY AGAIN.";
-            }
+            RejectSelection("COULD NOT SAVE THIS SCOOTER. PLEASE TRY AGAIN.");
             return;
         }
-        dangChuyenScene = true;
 
-        bool laChuPhongHienTai = PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient;
-
-        if (laChuPhongHienTai && maps != null && maps.Length > 0 && mapIndex < maps.Length && maps[mapIndex] != null)
+        if (inRoom)
         {
-            string selectedMap = maps[mapIndex].sceneName;
-            if (!string.IsNullOrWhiteSpace(selectedMap) && Application.CanStreamedLevelBeLoaded(selectedMap))
-                PlayerInventory.SetSelectedMap(selectedMap);
-            else if (warningText != null)
+            Resp readinessResponse = await ServerClient.CallAsync(new Req
             {
-                warningText.gameObject.SetActive(true);
-                warningText.text = $"MAP '{selectedMap}' IS NOT INCLUDED IN THIS BUILD.";
+                command = "ROOM_SCENE",
+                sceneName = SceneNames.Select,
+                isReady = true
+            });
+            if (readinessResponse == null || !readinessResponse.success)
+            {
+                RejectSelection(readinessResponse != null
+                    ? readinessResponse.message
+                    : "The server could not confirm your room selection.");
+                return;
             }
         }
 
-        if (PhotonNetwork.InRoom)
+        RoomSelectionConfirmed = inRoom;
+
+        if (inRoom)
         {
-            if (PhotonNetwork.LocalPlayer != null)
-            {
-                PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable
-                {
-                    { "Scooter", scooterIndex },
-                    { "DangChonXe", false }
-                });
-            }
-
-            if (laChuPhongHienTai && PhotonNetwork.CurrentRoom != null &&
-                maps != null && maps.Length > 0 && mapIndex < maps.Length && maps[mapIndex] != null)
-            {
-                PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable
-                {
-                    { "Map", maps[mapIndex].sceneName }
-                });
-            }
-
-            XoaSceneDongBoCuTrongPhong(); // FIX
             LobbyManager.DanhDauCoSanPhongTuVanTruoc();
 
             string sceneDich = TimTenSceneLobbyHopLe();
@@ -1032,25 +985,25 @@ public class SelectManager : MonoBehaviour
         }
     }
 
-    // BACK / ESC = quay về PHÒNG CHỜ (Lobby), giữ nguyên phòng, KHÔNG lưu lựa chọn đang xem.
-    // (CONFIRM = lưu lựa chọn rồi về phòng chờ). Chỉ khi không ở trong phòng mới về menu.
-    // Giữ tên BackToMenu để các nút / script đang gọi hàm này vẫn chạy.
+    private void RejectSelection(string message)
+    {
+        dangChuyenScene = false;
+        RoomSelectionConfirmed = false;
+        if (warningText != null)
+        {
+            warningText.gameObject.SetActive(true);
+            warningText.text = message;
+        }
+        Debug.LogWarning("[SelectManager] " + message);
+    }
+
     public void BackToMenu()
     {
         if (dangChuyenScene) return;
         dangChuyenScene = true;
 
-        if (PhotonNetwork.InRoom)
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
         {
-            if (PhotonNetwork.LocalPlayer != null)
-            {
-                PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable
-                {
-                    { "DangChonXe", false }
-                });
-            }
-
-            XoaSceneDongBoCuTrongPhong();
             LobbyManager.DanhDauCoSanPhongTuVanTruoc();
 
             string sceneDich = TimTenSceneLobbyHopLe();
@@ -1060,7 +1013,6 @@ public class SelectManager : MonoBehaviour
                 return;
             }
 
-            // Không tìm thấy scene Lobby: ở lại màn này, TUYỆT ĐỐI không rời phòng
             Debug.LogError($"[SelectManager] Không tìm thấy scene Lobby '{tenSceneLobby}' trong Build Settings!");
             dangChuyenScene = false;
             return;
@@ -1069,4 +1021,3 @@ public class SelectManager : MonoBehaviour
         DieuHuong.VeMenu(tenSceneMenu);
     }
 }
-

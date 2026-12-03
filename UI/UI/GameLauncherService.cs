@@ -9,31 +9,15 @@ namespace UI.Services
     {
         private const string GameExeName = "DanToPhong.exe";
 
-        public string ResolveGameExePath()
+        public string ResolveGameExePath(string gameDirectory)
         {
-            string baseDir = AppContext.BaseDirectory;
-            // Prefer the game packaged beside the launcher. Walking parent folders also
-            // supports the current workspace layout where BuildGame36 is a sibling folder.
-            var candidates = new System.Collections.Generic.List<string>
-            {
-                Path.Combine(baseDir, "Game", GameExeName),
-                Path.Combine(baseDir, GameExeName)
-            };
-            DirectoryInfo? folder = new DirectoryInfo(baseDir);
-            while (folder != null)
-            {
-                candidates.Add(Path.Combine(folder.FullName, "Game", GameExeName));
-                candidates.Add(Path.Combine(folder.FullName, "BuildGame36", GameExeName));
-                folder = folder.Parent;
-            }
+            if (string.IsNullOrWhiteSpace(gameDirectory))
+                throw new InvalidOperationException("Set gameDirectory in launcher.json.");
 
-            foreach (string path in candidates)
-            {
-                string fullPath = Path.GetFullPath(path);
-                if (File.Exists(fullPath))
-                    return fullPath;
-            }
-            return Path.Combine(baseDir, "Game", GameExeName);
+            string resolvedDirectory = Path.IsPathRooted(gameDirectory)
+                ? gameDirectory
+                : Path.Combine(AppContext.BaseDirectory, gameDirectory);
+            return Path.Combine(Path.GetFullPath(resolvedDirectory), GameExeName);
         }
 
         // MỚI: không truyền coins nữa, game tự lấy dữ liệu từ server bằng token.
@@ -42,16 +26,33 @@ namespace UI.Services
             string token,
             string host,
             int port,
+            int udpPort,
             bool useTls,
+            string certificateThumbprintSha256,
+            string gameDirectory,
             string mode,
             string roomId = "",
             Action? onGameExited = null)
         {
-            string exePath = ResolveGameExePath();
+            string exePath;
+            try
+            {
+                exePath = ResolveGameExePath(gameDirectory);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException || ex is IOException)
+            {
+                MessageBox.Show(
+                    $"Cấu hình gameDirectory trong launcher.json không hợp lệ:\n{ex.Message}",
+                    "Lỗi cấu hình Launcher",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return false;
+            }
+
             if (!File.Exists(exePath))
             {
                 MessageBox.Show(
-                    $"Không tìm thấy {GameExeName} trong thư mục Game cạnh launcher hoặc BuildGame36 gần launcher:\n{exePath}",
+                    $"Không tìm thấy {GameExeName} trong gameDirectory đã cấu hình:\n{exePath}",
                     "Launcher - Thiếu file game",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
@@ -60,12 +61,19 @@ namespace UI.Services
 
             string safeUser = string.IsNullOrWhiteSpace(username) ? "player1" : username.Trim();
             string safeMode = string.IsNullOrWhiteSpace(mode) ? "single" : mode.Trim();
-            if (string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(token))
+            if (string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535 ||
+                udpPort is < 1 or > 65535 || string.IsNullOrWhiteSpace(token))
             {
                 MessageBox.Show("Thiếu host, port hoặc token hợp lệ từ phiên đăng nhập.", "Lỗi cấu hình kết nối",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return false;
             }
+
+            string cleanThumbprint = (certificateThumbprintSha256 ?? string.Empty)
+                .Trim()
+                .Replace(":", string.Empty)
+                .Replace("-", string.Empty)
+                .ToUpperInvariant();
 
             string workingDir = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory;
             var psi = new ProcessStartInfo
@@ -75,11 +83,19 @@ namespace UI.Services
                 UseShellExecute = false
             };
             psi.ArgumentList.Add("--user"); psi.ArgumentList.Add(safeUser);
-            psi.ArgumentList.Add("--token"); psi.ArgumentList.Add(token);
+            psi.Environment["DANTOPHONG_SESSION_TOKEN"] = token;
+            psi.Environment["DANTOPHONG_SERVER_CERT_SHA256"] = cleanThumbprint;
+            psi.Environment["DANTOPHONG_UDP_PORT"] = udpPort.ToString();
             psi.ArgumentList.Add("--host"); psi.ArgumentList.Add(host);
             psi.ArgumentList.Add("--port"); psi.ArgumentList.Add(port.ToString());
+            psi.ArgumentList.Add("--udp-port"); psi.ArgumentList.Add(udpPort.ToString());
             psi.ArgumentList.Add("--tls");
             psi.ArgumentList.Add(useTls ? "true" : "false");
+            if (!string.IsNullOrEmpty(cleanThumbprint))
+            {
+                psi.ArgumentList.Add("--cert-sha");
+                psi.ArgumentList.Add(cleanThumbprint);
+            }
             psi.ArgumentList.Add("--mode"); psi.ArgumentList.Add(safeMode);
             if (!string.IsNullOrWhiteSpace(roomId))
             {

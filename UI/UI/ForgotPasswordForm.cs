@@ -12,9 +12,6 @@ namespace UI
     public partial class ForgotPasswordForm : Form
     {
         private static readonly Regex UsernameRegex = new(@"^[a-zA-Z0-9_]{3,20}$", RegexOptions.Compiled);
-        private static readonly Regex HasLetterRegex = new(@"[A-Za-z]", RegexOptions.Compiled);
-        private static readonly Regex HasDigitRegex = new(@"[0-9]", RegexOptions.Compiled);
-        private static readonly Regex EmailRegex = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.Compiled);
         private static readonly Regex CodeRegex = new(@"^[0-9]{6}$", RegexOptions.Compiled);
 
         private readonly NetworkClientService _netClient;
@@ -34,6 +31,9 @@ namespace UI
             DoubleBuffered = true;
             AcceptButton = btnResetPassword;
 
+            txtEmail.MaxLength = AccountInputValidation.MaxEmailLength;
+            txtNewPassword.MaxLength = AccountInputValidation.MaxPasswordLength;
+            txtConfirmPassword.MaxLength = AccountInputValidation.MaxPasswordLength;
             txtNewPassword.PlaceholderText = "Min 8 chars, letters and numbers";
             txtVerificationCode.MaxLength = 6;
 
@@ -510,7 +510,8 @@ namespace UI
         private static string? ValidateEmailRequired(string em)
         {
             if (string.IsNullOrEmpty(em)) return "Please enter your registered email.";
-            if (!EmailRegex.IsMatch(em)) return "Invalid email address.";
+            if (em.Length > AccountInputValidation.MaxEmailLength) return "Email must be 100 characters or fewer.";
+            if (!AccountInputValidation.IsValidEmail(em)) return "Enter a valid address, e.g. name@example.com.";
             return null;
         }
 
@@ -524,8 +525,9 @@ namespace UI
         private static string? ValidatePassword(string p)
         {
             if (string.IsNullOrEmpty(p)) return "Please enter a new password.";
-            if (p.Length < 8) return "Password must be at least 8 characters.";
-            if (!HasLetterRegex.IsMatch(p) || !HasDigitRegex.IsMatch(p))
+            if (p.Length < AccountInputValidation.MinPasswordLength) return "Password must be at least 8 characters.";
+            if (p.Length > AccountInputValidation.MaxPasswordLength) return "Password must be 128 characters or fewer.";
+            if (!AccountInputValidation.IsValidPassword(p))
                 return "Password must include both letters and numbers.";
             return null;
         }
@@ -625,15 +627,23 @@ namespace UI
                 if (IsDisposed) return;
                 btnSendCode.Enabled = true;
                 btnSendCode.Text = string.IsNullOrWhiteSpace(previousText) ? "Get Code" : previousText;
+                bool connectionFailed =
+                    ex.Message.StartsWith("Cannot connect to server", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.StartsWith("Network error:", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.StartsWith("Server closed the connection", StringComparison.OrdinalIgnoreCase);
 
                 lblErrVerificationCode.ForeColor = Color.Crimson;
-                lblErrVerificationCode.Text = $"Send failed: {ex.Message}";
+                lblErrVerificationCode.Text = connectionFailed
+                    ? $"Connection failed: {ex.Message}"
+                    : $"Send failed: {ex.Message}";
                 nightPanel1.Invalidate();
 
                 PopupNoticeForm.ShowNotice(
                     this,
-                    "Mail Error",
-                    $"Không gửi được email xác nhận:\n{ex.Message}",
+                    connectionFailed ? "Connection Error" : "Mail Error",
+                    connectionFailed
+                        ? $"Không kết nối được tới máy chủ:\n{ex.Message}"
+                        : $"Không gửi được email xác nhận:\n{ex.Message}",
                     PopupNoticeForm.NoticeKind.Error);
             }
         }
@@ -696,7 +706,7 @@ namespace UI
                  !string.Equals(email, _otpEmail, StringComparison.OrdinalIgnoreCase)))
                 eCode = "Username or email changed after the code was sent. Please request a new code.";
 
-            if (eCode == null && (!_codeExpiresAt.HasValue || DateTime.UtcNow > _codeExpiresAt.Value))
+            if (eCode == null && (!_codeExpiresAt.HasValue || DateTime.UtcNow >= _codeExpiresAt.Value))
                 eCode = "Verification code has expired. Please request a new code.";
 
             lblErrVerificationCode.Text = eCode ?? "";

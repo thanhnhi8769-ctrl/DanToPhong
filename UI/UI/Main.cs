@@ -5,12 +5,13 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using DanToPhong.Protocol;
 using UI.Services;
 using System.Linq;
+using System.Net.Sockets;
+using System.Security.Authentication;
 
 namespace UI
 {
@@ -23,6 +24,8 @@ namespace UI
         private int _roomsBuiltWidth;
 
         private string _racerId = "";
+        private Button? _btnRandomJoin;
+        private bool _isRandomJoining;
         private Label? _lblRacerIdCaption, _lblRacerIdValue;
 
         private string DuongDanAvatarLocal => Path.Combine(
@@ -44,21 +47,6 @@ namespace UI
             cloned.Save(DuongDanAvatarLocal, System.Drawing.Imaging.ImageFormat.Png);
             SetAvatar(cloned);
         }
-        private async Task DayAvatarLenServerAsync(string imagePath)
-        {
-            if (_netClient == null) return;
-            try
-            {
-                byte[]? data = AvatarHelper.ToJpeg128(imagePath);
-                if (data == null) { SetSettingsStatus("Avatar quá nặng, hãy chọn ảnh khác.", isError: true); return; }
-
-                ResponsePacket r = await _netClient.UploadAvatarAsync(data);
-                if (!r.Success)
-                    SetSettingsStatus("Không lưu được avatar lên server: " + r.Message, isError: true);
-            }
-            catch { }
-        }
-
         // Gọi khi vào Main: lấy avatar từ DB (đồng bộ mọi máy). Nếu DB chưa có mà máy có file local thì đẩy lên.
         private async Task DongBoAvatarTuServerAsync()
         {
@@ -81,12 +69,11 @@ namespace UI
 
                     SetAvatar(bmp);
                 }
-                else if (File.Exists(DuongDanAvatarLocal))
-                {
-                    await DayAvatarLenServerAsync(DuongDanAvatarLocal);
-                }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Avatar refresh failed: {ex.GetType().Name}");
+            }
         }
 
         private async Task TaiDanhGiaTuServerAsync()
@@ -105,9 +92,14 @@ namespace UI
                     btnSubmitReview.Enabled = false;
                     btnSubmitReview.Text = "Reviewed";
                     ChonRating(r.ReviewSummary.MyStars);
+                    txtReviewComment.Text = r.ReviewSummary.MyComment ?? string.Empty;
+                    lblReviewPlaceholder.Visible = string.IsNullOrEmpty(txtReviewComment.Text);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Review refresh failed: {ex.GetType().Name}");
+            }
         }
 
         private void TaiAvatarLocalNeuCo()
@@ -119,9 +111,7 @@ namespace UI
                 using var temp = Image.FromStream(fs);
                 SetAvatar(new Bitmap(temp));
             }
-            catch
-            {
-            }
+            catch { }
         }
 
         private void KhoiTaoDieuKhienDoiAvatarSettings()
@@ -276,7 +266,11 @@ namespace UI
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Room/invite refresh failed: {ex.GetType().Name}");
+                SetConnectionStatus(false, "Server connection is unavailable.");
+            }
             finally { _polling = false; }
         }
         private async Task DongBoSauGameAsync()
@@ -292,7 +286,11 @@ namespace UI
                         u.Email, u.Birthday, u.NgayTao, u.LanDangNhapCuoi, u.RacerId);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Profile refresh after game failed: {ex.GetType().Name}");
+                SetConnectionStatus(false, "Server connection is unavailable.");
+            }
         }
 
         private void KhoiChayGame(string mode, string roomId = "")
@@ -310,7 +308,10 @@ namespace UI
                 token: _netClient.Token,
                 host: _netClient.Host,
                 port: _netClient.Port,
+                udpPort: _netClient.UdpPort,
                 useTls: _netClient.UseTls,
+                certificateThumbprintSha256: _netClient.CertificateThumbprintSha256,
+                gameDirectory: _netClient.GameDirectory,
                 mode: mode,
                 roomId: roomId,
                 onGameExited: () =>
@@ -343,6 +344,7 @@ namespace UI
             if (btnJoinRoom1 != null) btnJoinRoom1.Enabled = enabled;
             if (btnJoinRoom3 != null) btnJoinRoom3.Enabled = enabled;
             if (btnCreateRoom != null) btnCreateRoom.Enabled = enabled;
+            if (_btnRandomJoin != null) _btnRandomJoin.Enabled = enabled && !_isRandomJoining;
         }
 
         private void btnSinglePlayer_Click(object? sender, EventArgs e)
@@ -359,7 +361,7 @@ namespace UI
         {
             if (i < 0 || i >= _rooms.Count) return;
             RoomItem r = _rooms[i];
-            if (r.IsRacing || r.CurrentPlayers >= r.MaxPlayers) return;
+            if (!r.IsRacing && r.CurrentPlayers >= r.MaxPlayers) return;
             KhoiChayGame("room", r.RoomCode);
         }
         private void btnJoinRoom1_Click(object? sender, EventArgs e) => JoinRoomIndex(0);
@@ -375,14 +377,6 @@ namespace UI
             public DateTime CreatedAt { get; init; } = DateTime.Now;
         }
 
-        public sealed class SettingsSaveEventArgs : EventArgs
-        {
-            public string CurrentPassword { get; init; } = string.Empty;
-            public string? NewPassword { get; init; }
-            public string? NewEmail { get; init; }
-            public string? AvatarFilePath { get; init; }
-        }
-
         private enum MainTab
         {
             Menu,
@@ -395,14 +389,9 @@ namespace UI
         private const int HeaderAvatarSize = 34;
         private const int RacerAvatarSize = 76;
 
-        private static readonly Regex HasLetterRegex = new(@"[A-Za-z]", RegexOptions.Compiled);
-        private static readonly Regex HasDigitRegex = new(@"[0-9]", RegexOptions.Compiled);
-        private static readonly Regex EmailRegex = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.Compiled);
-
         public event EventHandler? LogoutRequested;
         public event EventHandler? ExitRequested;
         public event EventHandler<GameReviewItem>? ReviewSubmitted;
-        public event EventHandler<SettingsSaveEventArgs>? SettingsSaveRequested;
 
         private readonly NetworkClientService? _netClient;
         private readonly string _username;
@@ -463,6 +452,9 @@ namespace UI
             _coins = coins;
 
             InitializeComponent();
+            txtSettingsEmail.MaxLength = AccountInputValidation.MaxEmailLength;
+            txtSettingsNewPass.MaxLength = AccountInputValidation.MaxPasswordLength;
+            txtSettingsConfirmPass.MaxLength = AccountInputValidation.MaxPasswordLength;
 
             foreach (Button s in new[] { btnPickStar1, btnPickStar2, btnPickStar3, btnPickStar4, btnPickStar5 })
             {
@@ -550,24 +542,40 @@ namespace UI
         {
             if (_roomsPanel != null) return;
 
-            // Ẩn vĩnh viễn 3 dòng cố định cũ
+            // Ẩn vĩnh viễn 3 dòng cố định cũ và nút Create Room cũ
             foreach (Control c in new Control[]
             {
-                lblRoom1Title, lblRoom1Info, btnJoinRoom1,
-                lblRoom2Title, lblRoom2Info, btnSpectateRoom2,
-                lblRoom3Title, lblRoom3Info, btnJoinRoom3
+        lblRoom1Title, lblRoom1Info, btnJoinRoom1,
+        lblRoom2Title, lblRoom2Info, btnSpectateRoom2,
+        lblRoom3Title, lblRoom3Info, btnJoinRoom3
             })
                 c.Visible = false;
+
+            if (btnCreateRoom != null)
+                btnCreateRoom.Visible = false;
+
+            _btnRandomJoin = new Button
+            {
+                Text = "Random Join",
+                Size = new Size(200, 48),
+                FlatStyle = FlatStyle.Flat,
+                Font = btnCreateRoom?.Font ?? new Font("Segoe UI", 11F, FontStyle.Bold),
+                ForeColor = btnCreateRoom?.ForeColor ?? Color.White,
+                BackColor = btnCreateRoom?.BackColor ?? Color.FromArgb(178, 22, 30),
+                Cursor = Cursors.Hand
+            };
+            _btnRandomJoin.FlatAppearance.BorderSize = 0;
+            _btnRandomJoin.Click += BtnRandomJoin_Click;
+            cardRooms.Controls.Add(_btnRandomJoin);
 
             _roomsPanel = new Panel
             {
                 AutoScroll = true,
                 BackColor = cardRooms.BackColor
             };
-            _roomsPanel.MouseEnter += (_, _) => _roomsPanel.Focus();   // để lăn chuột được
+            _roomsPanel.MouseEnter += (_, _) => _roomsPanel.Focus(); // để lăn chuột được
             cardRooms.Controls.Add(_roomsPanel);
         }
-
         // Dòng "Racer ID" trong tab Racer (bấm vào để sao chép, gửi cho bạn bè mời)
         private void KhoiTaoRacerId()
         {
@@ -800,22 +808,19 @@ namespace UI
             }
         }
 
-        private void BtnSaveSettings_Click(object? sender, EventArgs e)
+        private async void BtnSaveSettings_Click(object? sender, EventArgs e)
         {
             string oldPass = txtSettingsOldPass.Text;
             string newPass = txtSettingsNewPass.Text;
             string email = txtSettingsEmail.Text.Trim();
-
-            if (string.IsNullOrEmpty(oldPass))
-            {
-                SetSettingsStatus("Please enter your current password.", isError: true);
-                txtSettingsOldPass.Focus();
-                return;
-            }
-
             bool hasNewPass = !string.IsNullOrEmpty(newPass);
-            bool hasEmail = !string.IsNullOrEmpty(email);
+            string currentEmail = string.Equals(_email, "Not set", StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : _email.Trim();
+            bool hasEmail = !string.IsNullOrEmpty(email) &&
+                !string.Equals(email, currentEmail, StringComparison.OrdinalIgnoreCase);
             bool hasAvatar = !string.IsNullOrEmpty(_pendingAvatarPath);
+            bool hasAccountChanges = hasNewPass || hasEmail;
 
             if (!hasNewPass && !hasEmail && !hasAvatar)
             {
@@ -824,15 +829,35 @@ namespace UI
                 return;
             }
 
+            if ((hasAccountChanges || hasAvatar) && string.IsNullOrEmpty(oldPass))
+            {
+                SetSettingsStatus("Please enter your current password.", isError: true);
+                txtSettingsOldPass.Focus();
+                return;
+            }
+
+            if (hasNewPass && string.Equals(newPass, oldPass, StringComparison.Ordinal))
+            {
+                SetSettingsStatus("New password must be different from the current password.", isError: true);
+                txtSettingsNewPass.Focus();
+                return;
+            }
+
             if (hasNewPass)
             {
-                if (newPass.Length < 8)
+                if (newPass.Length < AccountInputValidation.MinPasswordLength)
                 {
                     SetSettingsStatus("New password must be at least 8 characters.", isError: true);
                     txtSettingsNewPass.Focus();
                     return;
                 }
-                if (!HasLetterRegex.IsMatch(newPass) || !HasDigitRegex.IsMatch(newPass))
+                if (newPass.Length > AccountInputValidation.MaxPasswordLength)
+                {
+                    SetSettingsStatus("New password must be 128 characters or fewer.", isError: true);
+                    txtSettingsNewPass.Focus();
+                    return;
+                }
+                if (!AccountInputValidation.IsValidPassword(newPass))
                 {
                     SetSettingsStatus("New password must include letters and numbers.", isError: true);
                     txtSettingsNewPass.Focus();
@@ -847,40 +872,125 @@ namespace UI
                 return;
             }
 
-            if (hasEmail && !EmailRegex.IsMatch(email))
+            if (hasEmail && !AccountInputValidation.IsValidEmail(email))
             {
-                SetSettingsStatus("Invalid email address.", isError: true);
+                string message = email.Length > AccountInputValidation.MaxEmailLength
+                    ? "Email must be 100 characters or fewer."
+                    : "Enter a valid address, e.g. name@example.com.";
+                SetSettingsStatus(message, isError: true);
                 txtSettingsEmail.Focus();
                 return;
             }
 
-            if (hasEmail)
+            btnSaveSettings.Enabled = false;
+            bool accountSaved = false;
+            try
             {
-                _email = email;
-                lblEmailValue.Text = _email;
+                if (hasAccountChanges)
+                {
+                    if (_netClient == null)
+                    {
+                        SetSettingsStatus("Account settings cannot be saved because the server session is unavailable.", isError: true);
+                        return;
+                    }
+
+                    ResponsePacket response = await _netClient.UpdateAccountSettingsAsync(
+                        oldPass,
+                        hasNewPass ? newPass : null,
+                        hasEmail ? email : null);
+                    if (IsDisposed)
+                        return;
+                    if (!response.Success)
+                    {
+                        SetSettingsStatus(response.Message, isError: true);
+                        return;
+                    }
+
+                    if (response.User != null)
+                    {
+                        UserInfoDto user = response.User;
+                        UpdatePlayerStats(
+                            user.Username,
+                            string.IsNullOrWhiteSpace(user.FullName) ? _fullName : user.FullName,
+                            user.Coins,
+                            user.Email,
+                            user.Birthday,
+                            user.NgayTao,
+                            user.LanDangNhapCuoi,
+                            user.RacerId);
+                    }
+                    accountSaved = true;
+                    txtSettingsOldPass.Clear();
+                    txtSettingsNewPass.Clear();
+                    txtSettingsConfirmPass.Clear();
+                }
+
+                if (hasAvatar)
+                {
+                    if (_netClient == null)
+                    {
+                        SetSettingsStatus(accountSaved
+                            ? "Account settings were saved, but the avatar could not be uploaded because the server session is unavailable."
+                            : "The avatar could not be uploaded because the server session is unavailable.", isError: true);
+                        return;
+                    }
+
+                    string imagePath = _pendingAvatarPath!;
+                    byte[]? imageData = AvatarHelper.ToJpeg128(imagePath);
+                    if (imageData == null)
+                    {
+                        SetSettingsStatus(accountSaved
+                            ? "Account settings were saved, but the avatar image could not be processed."
+                            : "The avatar image could not be processed.", isError: true);
+                        return;
+                    }
+
+                    string avatarPassword = hasNewPass ? newPass : oldPass;
+                    ResponsePacket avatarResponse = await _netClient.UploadAvatarAsync(imageData, avatarPassword);
+                    if (IsDisposed)
+                        return;
+                    if (!avatarResponse.Success)
+                    {
+                        SetSettingsStatus(accountSaved
+                            ? $"Account settings were saved, but the avatar was not uploaded: {avatarResponse.Message}"
+                            : $"The avatar was not uploaded: {avatarResponse.Message}", isError: true);
+                        return;
+                    }
+
+                    ApDungVaLuuAvatar(imagePath);
+                    _pendingAvatarPath = null;
+                }
+
+                txtSettingsOldPass.Clear();
+                txtSettingsNewPass.Clear();
+                txtSettingsConfirmPass.Clear();
+                SetSettingsStatus("Settings updated successfully.", isError: false);
             }
-
-            string? savedAvatarPath = null;
-            if (!string.IsNullOrEmpty(_pendingAvatarPath))
+            catch (SocketException ex)
             {
-                ApDungVaLuuAvatar(_pendingAvatarPath);
-                savedAvatarPath = DuongDanAvatarLocal;
-                _ = DayAvatarLenServerAsync(savedAvatarPath);
-                _pendingAvatarPath = null;
+                System.Diagnostics.Trace.TraceWarning($"Settings save socket failure: {ex.SocketErrorCode}");
+                SetSettingsStatus("Could not connect to the server while saving settings.", isError: true);
             }
-
-            txtSettingsOldPass.Clear();
-            txtSettingsNewPass.Clear();
-            txtSettingsConfirmPass.Clear();
-            SetSettingsStatus("Settings updated successfully.", isError: false);
-
-            SettingsSaveRequested?.Invoke(this, new SettingsSaveEventArgs
+            catch (IOException ex)
             {
-                CurrentPassword = oldPass,
-                NewPassword = hasNewPass ? newPass : null,
-                NewEmail = hasEmail ? email : null,
-                AvatarFilePath = savedAvatarPath
-            });
+                System.Diagnostics.Trace.TraceWarning($"Settings save I/O failure: {ex.GetType().Name}");
+                SetSettingsStatus("Settings could not be saved because the connection or image file failed.", isError: true);
+            }
+            catch (AuthenticationException ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Settings save TLS failure: {ex.GetType().Name}");
+                SetSettingsStatus("The secure server connection could not be verified.", isError: true);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Settings save failed: {ex.GetType().Name}");
+                SetSettingsStatus("Settings could not be saved. Please try again.", isError: true);
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                    btnSaveSettings.Enabled = true;
+            }
         }
 
         public void SetSettingsStatus(string message, bool isError)
@@ -1090,9 +1200,8 @@ namespace UI
             dlg.ShowDialog(this);
         }
 
-        private void OnConnectionStatusChanged(bool isConnected, string statusText)
-        {
-        }
+        private void OnConnectionStatusChanged(bool isConnected, string statusText) =>
+            SetConnectionStatus(isConnected, statusText);
 
         private async void Main_Shown(object? sender, EventArgs e)
         {
@@ -1124,18 +1233,35 @@ namespace UI
                 await DongBoAvatarTuServerAsync();
                 await TaiDanhGiaTuServerAsync();
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Trace.TraceWarning($"Main profile initialization failed: {ex.GetType().Name}");
+                SetConnectionStatus(false, "Server connection is unavailable.");
             }
         }
 
         public void SetConnectionStatus(string statusText, Color color)
         {
-            if (!IsDisposed && !lblConnectionStatus.IsDisposed)
+            SetConnectionStatus(false, statusText, color);
+        }
+
+        private void SetConnectionStatus(bool isConnected, string statusText, Color? color = null)
+        {
+            if (IsDisposed || lblConnectionStatus.IsDisposed)
+                return;
+
+            if (InvokeRequired)
             {
-                lblConnectionStatus.Visible = false;
-                lblConnectionStatus.Text = "";
+                BeginInvoke(new Action(() => SetConnectionStatus(isConnected, statusText, color)));
+                return;
             }
+
+            lblConnectionStatus.Visible = !isConnected;
+            lblConnectionStatus.Text = isConnected
+                ? string.Empty
+                : "Server connection lost. Check your network and sign in again.";
+            if (color.HasValue)
+                lblConnectionStatus.ForeColor = color.Value;
         }
 
         private void NapDuLieuMau()
@@ -1348,6 +1474,7 @@ namespace UI
 
                 bool isFull = room.CurrentPlayers >= room.MaxPlayers;
                 bool canJoin = !room.IsRacing && !isFull;
+                bool canSpectate = room.IsRacing;
 
                 var btn = new Button
                 {
@@ -1356,10 +1483,10 @@ namespace UI
                     FlatStyle = FlatStyle.Flat,
                     Font = new Font("Segoe UI", 10F, FontStyle.Bold),
                     ForeColor = Color.White,
-                    BackColor = canJoin ? Color.FromArgb(155, 17, 24) : Color.Gray,
-                    Text = room.IsRacing ? "Racing" : isFull ? "Full" : "Join",
-                    Enabled = canJoin,
-                    Cursor = canJoin ? Cursors.Hand : Cursors.Default
+                    BackColor = canJoin || canSpectate ? Color.FromArgb(155, 17, 24) : Color.Gray,
+                    Text = canSpectate ? "Spectate" : isFull ? "Full" : "Join",
+                    Enabled = canJoin || canSpectate,
+                    Cursor = canJoin || canSpectate ? Cursors.Hand : Cursors.Default
                 };
                 btn.FlatAppearance.BorderSize = 0;
                 btn.Click += (_, _) => JoinRoomIndex(idx);
@@ -1430,7 +1557,7 @@ namespace UI
                 using Font f = new Font("Segoe UI", 11F);
                 TextRenderer.DrawText(
                     e.Graphics,
-                    "No open rooms yet.\nPress Create Room to host one,\nor use Multiplayer to join by code.",
+                    "No open rooms yet.\nPress Random Join to host or match,\nor use Multiplayer to join by code.",
                     f,
                     new Rectangle(52, 230, cardRooms.Width - 104, 100),
                     Color.FromArgb(110, 102, 118),
@@ -1469,7 +1596,7 @@ namespace UI
             bool emailInvalid = hasError
                 && !string.IsNullOrEmpty(inputEmail)
                 && !string.Equals(inputEmail, currentEmail, StringComparison.OrdinalIgnoreCase)
-                && !EmailRegex.IsMatch(inputEmail);
+                && !AccountInputValidation.IsValidEmail(inputEmail);
 
             VeGachChanSettings(e.Graphics, txtSettingsOldPass, btnToggleSettingsOldPass, hasError && string.IsNullOrEmpty(txtSettingsOldPass.Text));
             VeGachChanSettings(e.Graphics, txtSettingsNewPass, btnToggleSettingsNewPass, hasError && !string.IsNullOrEmpty(txtSettingsNewPass.Text));
@@ -1659,14 +1786,29 @@ namespace UI
             }
 
             // --- ROOMS ---
-            btnCreateRoom.Size = new Size(cardWidth - 104, 48);
-            btnCreateRoom.Location = new Point(52, cardHeight - btnCreateRoom.Height - 24);
+            int roomBtnH = 48;
+            int roomBtnW = cardWidth - 104;
+            int roomBtnX = 52;
+            int roomBtnY = cardHeight - roomBtnH - 24;
+
+            if (btnCreateRoom != null)
+            {
+                btnCreateRoom.Visible = false;
+                btnCreateRoom.Size = new Size(roomBtnW, roomBtnH);
+                btnCreateRoom.Location = new Point(roomBtnX, roomBtnY);
+            }
+
+            if (_btnRandomJoin != null)
+            {
+                _btnRandomJoin.Size = new Size(roomBtnW, roomBtnH);
+                _btnRandomJoin.Location = new Point(roomBtnX, roomBtnY);
+            }
 
             Label[] roomTitles = { lblRoom1Title, lblRoom2Title, lblRoom3Title };
             Label[] roomInfos = { lblRoom1Info, lblRoom2Info, lblRoom3Info };
             Button[] roomBtns = { btnJoinRoom1, btnSpectateRoom2, btnJoinRoom3 };
             int roomStartY = 216;
-            int roomAvailH = Math.Max(210, btnCreateRoom.Top - roomStartY - 16);
+            int roomAvailH = Math.Max(210, roomBtnY - roomStartY - 16);
             int roomStepY = Math.Min(92, Math.Max(74, roomAvailH / 3));
             for (int i = 0; i < 3; i++)
             {
@@ -1684,7 +1826,7 @@ namespace UI
             {
                 int top = 216;
                 _roomsPanel.Location = new Point(40, top);
-                _roomsPanel.Size = new Size(cardWidth - 80, Math.Max(120, btnCreateRoom.Top - top - 16));
+                _roomsPanel.Size = new Size(cardWidth - 80, Math.Max(120, roomBtnY - top - 16));
                 RenderDanhSachPhong();
             }
             // --- RACER ---
@@ -1809,12 +1951,80 @@ namespace UI
             foreach (Button b in sideTabs) BoGocControl(b, 10);
             foreach (Button b in menuBtns) BoGocControl(b, 12);
             foreach (Button b in roomBtns) BoGocControl(b, 10);
-            BoGocControl(btnCreateRoom, 12);
+            if (_btnRandomJoin != null) BoGocControl(_btnRandomJoin, 12);
             BoGocControl(btnSubmitReview, 10);
 
             ResumeLayout(true);
         }
+        private async void BtnRandomJoin_Click(object? sender, EventArgs e)
+        {
+            if (_isRandomJoining) return;
 
+            if (_netClient == null || string.IsNullOrEmpty(_netClient.Token))
+            {
+                PopupNoticeForm.ShowNotice(this, "Game",
+                    "Chưa có phiên đăng nhập với server. Hãy đăng nhập lại.",
+                    PopupNoticeForm.NoticeKind.Warning);
+                return;
+            }
+
+            _isRandomJoining = true;
+            SetLauncherButtonsEnabled(false);
+            if (_btnRandomJoin != null) _btnRandomJoin.Text = "Finding room...";
+
+            try
+            {
+                ResponsePacket r = await _netClient.GetRoomsAsync();
+                if (IsDisposed) return;
+
+                List<RoomItem> waitingRooms = new();
+                if (r.Success && r.Rooms != null)
+                {
+                    List<RoomItem> latestRooms = r.Rooms.Select(x => new RoomItem
+                    {
+                        RoomCode = x.Code,
+                        HostName = x.HostName,
+                        CurrentPlayers = x.CurrentPlayers,
+                        MaxPlayers = x.MaxPlayers,
+                        IsRacing = x.IsRacing
+                    }).ToList();
+
+                    SetRooms(latestRooms);
+
+                    waitingRooms = latestRooms
+                        .Where(room => !room.IsRacing && room.CurrentPlayers < room.MaxPlayers)
+                        .ToList();
+                }
+
+                if (waitingRooms.Count > 0)
+                {
+                    RoomItem chosen = waitingRooms[Random.Shared.Next(waitingRooms.Count)];
+                    KhoiChayGame("room", chosen.RoomCode);
+                }
+                else
+                {
+                    KhoiChayGame("create");
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Random join failed: {ex.GetType().Name}");
+                PopupNoticeForm.ShowNotice(this, "Random Join",
+                    "Không thể tìm phòng ngẫu nhiên lúc này.",
+                    PopupNoticeForm.NoticeKind.Warning);
+            }
+            finally
+            {
+                _isRandomJoining = false;
+                if (!IsDisposed)
+                {
+                    if (_btnRandomJoin != null) _btnRandomJoin.Text = "Random Join";
+                    SetLauncherButtonsEnabled(true);
+                }
+            }
+        }
+
+        
         private void CanChinhLayoutSettingsTrongMain(int cardWidth, int cardHeight)
         {
             int outerPad = 36;
@@ -1955,12 +2165,7 @@ namespace UI
         {
             if (index < 0 || index >= _rooms.Count) return;
             RoomItem room = _rooms[index];
-            string action = room.IsRacing ? "Spectating" : "Joining";
-            PopupNoticeForm.ShowNotice(
-                this,
-                room.Title,
-                $"{action} {room.Title} ({room.StatusText})...",
-                PopupNoticeForm.NoticeKind.Info);
+            KhoiChayGame("room", room.RoomCode);
         }
 
 
@@ -2048,6 +2253,7 @@ namespace UI
             if (_netClient != null)
             {
                 _netClient.ConnectionStatusChanged -= OnConnectionStatusChanged;
+                _netClient.Disconnect();
             }
 
             if (!_isLoggingOut)

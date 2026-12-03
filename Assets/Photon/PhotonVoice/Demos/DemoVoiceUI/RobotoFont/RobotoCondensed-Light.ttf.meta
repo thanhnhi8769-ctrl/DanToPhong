@@ -1,7 +1,7 @@
 fileFormatVersion: 2
 guid: defa0bab941d7f044acf393273e7c3de
 timeCreated: 1535015952
-licenseType: Store
+licenseType: Pro
 TrueTypeFontImporter:
   serializedVersion: 4
   fontSize: 16
@@ -21,10 +21,3 @@ TrueTypeFontImporter:
   userData: 
   assetBundleName: 
   assetBundleVariant: 
-AssetOrigin:
-  serializedVersion: 1
-  productId: 130518
-  packageName: Photon Voice 2
-  packageVersion: 2.64
-  assetPath: Assets/Photon/PhotonVoice/Demos/DemoVoiceUI/RobotoFont/RobotoCondensed-Light.ttf
-  uploadId: 1012102

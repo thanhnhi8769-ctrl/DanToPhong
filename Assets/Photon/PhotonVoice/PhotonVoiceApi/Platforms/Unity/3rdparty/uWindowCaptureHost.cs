@@ -54,7 +54,7 @@ namespace Photon.Voice.Unity
         {
             if (!waitingCapture) return;
             waitingCapture = false;
-            foreach (var x in clients.Values)
+            foreach (var x in clients.Values.ToArray()) // a callback may (un)register
             {
                 x.onCaptured();
             }
@@ -220,6 +220,14 @@ namespace Photon.Voice.Unity
 
                     Window.RequestCapture(priority);
                 }
+            }
+        }
+
+        void OnDestroy()
+        {
+            if (window != null)
+            {
+                window.onCaptured.RemoveListener(onCaptured);
             }
         }
 

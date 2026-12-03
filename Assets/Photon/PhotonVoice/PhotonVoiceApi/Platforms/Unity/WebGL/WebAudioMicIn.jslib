@@ -7,7 +7,9 @@ mergeInto(LibraryManager.library, {
         function() {
             class MicCaptureProcessor extends AudioWorkletProcessor {
                 process(inputs, outputs, parameters) {
-                    this.port.postMessage(inputs[0][0]);
+                    if (inputs[0][0]) { // no channels if the source is inactive
+                        this.port.postMessage(inputs[0][0]);
+                    }
                     return true;
                 }
             }
@@ -18,7 +20,20 @@ mergeInto(LibraryManager.library, {
         if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
 
             console.log('[PV] PhotonVoice_WebAudioMicIn_Start creates AudioContext and adds worklet');
-            const audioContext = new AudioContext(); // we could set target sample rate here but FireFox does not support different sample rates for AudioContext and media stream
+            let audioContext;
+            try {
+                audioContext = new AudioContext(); // we could set target sample rate here but FireFox does not support different sample rates for AudioContext and media stream
+            } catch (err) {
+                console.error('[PV] PhotonVoice_WebAudioMicIn_Start error: new AudioContext():', err);
+                {{{ makeDynCall('viiii', 'createCallback') }}}(handle, 4, 0, 0);
+                return;
+            }
+            if (!audioContext.audioWorklet) {
+                console.error('[PV] PhotonVoice_WebAudioMicIn_Start error: AudioWorklet is not available');
+                audioContext.close();
+                {{{ makeDynCall('viiii', 'createCallback') }}}(handle, 6, 0, 0);
+                return;
+            }
     
             // Safari: resuming mic's audio context ui handler (doesn't seem to help)
 /*          
@@ -58,6 +73,9 @@ mergeInto(LibraryManager.library, {
                                 console.log('[PV] PhotonVoice_WebAudioMicIn_Start aborts due to already deleted handle ' + handle);
                                 Module.PhotonVoice_WebAudioMicIn_InputsStopped.delete(handle);
                                 // stopped while waiting for mic permission
+                                stream.getTracks().forEach(t => t.stop());
+                                audioContext.close();
+                                window.URL.revokeObjectURL(url);
                                 return;
                             }
                             
@@ -65,17 +83,23 @@ mergeInto(LibraryManager.library, {
                             const worklet = new AudioWorkletNode(audioContext, 'photon-voice-mic-capture-processor');
 
                             source.connect(worklet);
-                            let ctx = [audioContext, url, false, worklet];
+                            let ctx = [audioContext, url, false, worklet, stream];
                             worklet.port.onmessage = function(e) {
                                 if (ctx[2]) return;
                                 const b = e.data;
-                                const ptr = _malloc(b.byteLength);
+                                const ptr = _malloc(b.byteLength) >>> 0; // above 2GB, the i32 is negative in js
+                                if (!ptr) {
+                                    console.error('[PV] WebAudioMicIn: out of memory, can\'t allocate ' + b.byteLength + ' bytes (heap ' + (HEAPU8.length >>> 20) + ' MB), audio frame dropped');
+                                    return;
+                                }
+                                try {
+                                    const dataHeap = new Float32Array(HEAPU8.buffer, ptr, b.length);
+                                    dataHeap.set(b);
 
-                                const dataHeap = new Float32Array(HEAPU8.buffer, ptr, b.length);
-                                dataHeap.set(b);
-
-                                {{{ makeDynCall('viii', 'dataCallback') }}}(handle, ptr, b.length);
-                                _free(ptr);
+                                    {{{ makeDynCall('viii', 'dataCallback') }}}(handle, ptr, b.length);
+                                } finally {
+                                    _free(ptr); // also if the callback throws
+                                }
                             }
                             audioContext.resume();
 
@@ -87,6 +111,8 @@ mergeInto(LibraryManager.library, {
                         })
                         .catch(function(err) {
                             console.error('[PV] PhotonVoice_WebAudioMicIn_Start getUserMedia error: ' + err);
+                            audioContext.close();
+                            window.URL.revokeObjectURL(url);
                             if (Module.PhotonVoice_WebAudioMicIn_InputsStopped) {
                                 Module.PhotonVoice_WebAudioMicIn_InputsStopped.delete(handle);
                             }
@@ -95,6 +121,8 @@ mergeInto(LibraryManager.library, {
                 },
                 function(err) {
                     console.error('[PV] PhotonVoice_WebAudioMicIn_Start error: audioContext.audioWorklet.addModule():', err);
+                    audioContext.close();
+                    window.URL.revokeObjectURL(url);
                     if (Module.PhotonVoice_WebAudioMicIn_InputsStopped) {
                         Module.PhotonVoice_WebAudioMicIn_InputsStopped.delete(handle);
                     }
@@ -115,6 +143,7 @@ mergeInto(LibraryManager.library, {
             ctx[0].close();
             ctx[2] = true;
             ctx[3].disconnect();
+            ctx[4].getTracks().forEach(t => t.stop()); // closing the context does not turn the mic off
             window.URL.revokeObjectURL(ctx[1]);
             Module.PhotonVoice_WebAudioMicIn_Inputs.delete(handle);
         } else {

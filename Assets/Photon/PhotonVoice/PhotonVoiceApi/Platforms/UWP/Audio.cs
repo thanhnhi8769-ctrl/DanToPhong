@@ -20,6 +20,8 @@ namespace Photon.Voice.UWP
             this.samplingRate = samplingRate;
             this.channels = channels;
             device = new CaptureDevice(logger, CaptureDevice.Media.Audio, deviceID);
+            // in the constructor to report the Error (e.g. access denied) as early as possible
+            init();
         }
 
         void init()
@@ -77,7 +79,6 @@ namespace Photon.Voice.UWP
 
         public void SetCallback(Action<short[]> callback, ObjectFactory<short[], int> bufferFactory, int optimalFrameSize)
         {
-            init();
             if (Error != null)
             {
                 return;
@@ -137,7 +138,7 @@ namespace Photon.Voice.UWP
 
         public void Dispose()
         {
-            device.StopRecordingAsync().ContinueWith((t) =>
+            device.CleanUpAsync().ContinueWith((t) =>
             {
                 logger.Log(LogLevel.Info, "[PV] [AI] AudioIn disposed");
             });

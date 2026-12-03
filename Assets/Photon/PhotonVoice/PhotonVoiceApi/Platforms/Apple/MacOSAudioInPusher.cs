@@ -18,17 +18,31 @@ namespace Photon.Voice.MacOS
 
         public AudioInPusher(int deviceID, ILogger logger)
         {
+            this.logger = logger;
             // initialization in a separate thread to avoid 0.5 - 1 sec. pauses in main thread execution
             var t = new Thread(() =>
             {
-                lock (instancePerHandle) // prevent concurrent initialization
+                lock (nativeLock) // prevent concurrent initialization
                 {
+                    if (disposed) // Dispose() thread ran first
+                    {
+                        return;
+                    }
                     this.deviceID = deviceID;
                     try
                     {
                         handle = Photon_Audio_In_CreatePusher(instanceCnt, deviceID, nativePushCallback);
-                        this.instanceID = instanceCnt;
-                        instancePerHandle.Add(instanceCnt++, this);
+                        if (handle == IntPtr.Zero)
+                        {
+                            Error = "Native AudioInPusher creation error";
+                            logger.Log(LogLevel.Error, "[PV] AudioInPusher: " + Error);
+                            return;
+                        }
+                        lock (instancePerHandle)
+                        {
+                            this.instanceID = instanceCnt;
+                            instancePerHandle.Add(instanceCnt++, this);
+                        }
                     }
                     catch (Exception e)
                     {
@@ -50,18 +64,34 @@ namespace Photon.Voice.MacOS
         // Using static method and per instance table.
         static int instanceCnt;
         private static Dictionary<int, AudioInPusher> instancePerHandle = new Dictionary<int, AudioInPusher>();
+        // Serializes native create/destroy. Not taken by the IO callback: the native destroy may wait for the running IO callback which locks instancePerHandle.
+        private static object nativeLock = new object();
         [MonoPInvokeCallbackAttribute(typeof(CallbackDelegate))]
         private static void nativePushCallback(int instanceID, IntPtr buf, int len)
         {
             AudioInPusher instance;
-            if (instancePerHandle.TryGetValue(instanceID, out instance))
+            bool ok;
+            lock (instancePerHandle)
             {
-                instance.push(buf, len);
+                ok = instancePerHandle.TryGetValue(instanceID, out instance);
+            }
+            if (ok)
+            {
+                try
+                {
+                    instance.push(buf, len);
+                }
+                catch (Exception e)
+                {
+                    instance.logger.Log(LogLevel.Error, "[PV] AudioInPusher: exception in push callback: " + e);
+                }
             }
         }
 
+        ILogger logger;
         IntPtr handle;
-        int instanceID;
+        int instanceID = -1;
+        bool disposed;
         Action<float[]> pushCallback;
         ObjectFactory<float[], int> bufferFactory;
 
@@ -74,7 +104,9 @@ namespace Photon.Voice.MacOS
         }
         private void push(IntPtr buf, int len)
         {
-            if (this.pushCallback != null)
+            var pushCallback = this.pushCallback;
+            var bufferFactory = this.bufferFactory;
+            if (pushCallback != null && bufferFactory != null)
             {
                 var bufManaged = bufferFactory.New(len);
                 Marshal.Copy(buf, bufManaged, 0, len);
@@ -93,17 +125,18 @@ namespace Photon.Voice.MacOS
             // disopse in a separate thread to avoid pauses in main thread execution
             var t = new Thread(() =>
             {
-                lock (instancePerHandle)
+                lock (nativeLock)
                 {
+                    disposed = true;
                     lock (instancePerHandle)
                     {
                         instancePerHandle.Remove(instanceID);
+                    }
 
-                        if (handle != IntPtr.Zero)
-                        {
-                            Photon_Audio_In_Destroy(handle);
-                            handle = IntPtr.Zero;
-                        }
+                    if (handle != IntPtr.Zero)
+                    {
+                        Photon_Audio_In_Destroy(handle);
+                        handle = IntPtr.Zero;
                     }
                 }
             });

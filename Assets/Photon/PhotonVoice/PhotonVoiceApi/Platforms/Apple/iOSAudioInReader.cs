@@ -18,6 +18,7 @@ namespace Photon.Voice.IOS
         private static extern bool Photon_Audio_In_Read(IntPtr handle, float[] buf, int len);
 
         IntPtr audioIn;
+        bool disposed;
 
         public AudioInReader(AudioSessionParameters sessParam, ILogger logger)
         {
@@ -26,12 +27,21 @@ namespace Photon.Voice.IOS
             {
                 lock (this)
                 {
+                    if (disposed) // Dispose() thread ran first
+                    {
+                        return;
+                    }
                     try
                     {
                         var audioIn = Photon_Audio_In_CreateReader((int)sessParam.Category, (int)sessParam.Mode, sessParam.CategoryOptionsToInt());
                         lock (this)
                         {
                             this.audioIn = audioIn;
+                        }
+                        if (audioIn == IntPtr.Zero)
+                        {
+                            Error = "Native AudioInReader creation error";
+                            logger.Log(LogLevel.Error, "[PV] AudioInReader: " + Error);
                         }
                     }
                     catch (Exception e)
@@ -72,6 +82,7 @@ namespace Photon.Voice.IOS
             {
                 lock (this)
                 {
+                    disposed = true;
                     if (audioIn != IntPtr.Zero)
                     {
                         Photon_Audio_In_Destroy(audioIn);

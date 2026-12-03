@@ -1,7 +1,7 @@
 fileFormatVersion: 2
 guid: 96756fd342e07a64cbe6f2f614cb3e5d
 timeCreated: 1535385573
-licenseType: Store
+licenseType: Pro
 TextureImporter:
   fileIDToRecycleName: {}
   serializedVersion: 4
@@ -66,10 +66,3 @@ TextureImporter:
   userData: 
   assetBundleName: 
   assetBundleVariant: 
-AssetOrigin:
-  serializedVersion: 1
-  productId: 130518
-  packageName: Photon Voice 2
-  packageVersion: 2.64
-  assetPath: Assets/Photon/PhotonVoice/Icons/voice-0032.png
-  uploadId: 1012102

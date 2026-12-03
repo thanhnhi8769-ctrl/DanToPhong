@@ -30,12 +30,18 @@ namespace Photon.Voice.Unity
         public void Stop()
         {
             Photon_JS_TimerWorker_Stop(handle);
+            handles.Remove(handle);
         }
 
         [MonoPInvokeCallbackAttribute(typeof(Action<int>))]
         public static void CallbackStatic(int handle)
         {
-            handles[handle].Callback();
+            // a message posted before terminate() can arrive after Stop()
+            TimerWorker t;
+            if (handles.TryGetValue(handle, out t))
+            {
+                t.Callback();
+            }
         }
 
         private void Callback()

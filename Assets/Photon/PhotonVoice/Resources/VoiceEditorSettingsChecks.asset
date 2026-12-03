@@ -11,7 +11,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 31374eb12e7ec8b479dd06a8cdda6932, type: 3}
   m_Name: VoiceEditorSettingsChecks
-  m_EditorClassIdentifier: 
+  m_EditorClassIdentifier: PhotonVoice.Editor::VoiceEditorSettingsChecksScriptable
   enforceRunInBackground: 1
   logPotentialIssuesWithSetttings: 1
   logSuccessfulSetttingsAnalysis: 0

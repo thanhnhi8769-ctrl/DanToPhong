@@ -19,7 +19,7 @@ namespace Photon.Voice.Unity
         static int requestIdCnt;
         static Dictionary<int, WebDeviceEnumerator> requests = new Dictionary<int, WebDeviceEnumerator>();
 
-        [MonoPInvokeCallbackAttribute(typeof(Action<int, IntPtr, int>))]
+        [MonoPInvokeCallbackAttribute(typeof(Action<int, int, IntPtr, int>))]
         static void resultCallbackStatic(int requestId, int err, IntPtr ptr, int count)
         {
             requests[requestId].resultCallback(err, ptr, count);
@@ -34,6 +34,7 @@ namespace Photon.Voice.Unity
             }
             else
             {
+                Error = null;
                 var ptrMan = new IntPtr[count];
                 Marshal.Copy(ptr, ptrMan, 0, count);
                 // [id1, lbl1, id2, lbl2,...]

@@ -20,17 +20,31 @@ namespace Photon.Voice.IOS
 
         public AudioInPusher(AudioSessionParameters sessParam, ILogger logger)
         {
+            this.logger = logger;
             // initialization in a separate thread to avoid 0.5 - 1 sec. pauses in main thread execution
             var t = new Thread(() =>
             {
-                lock (instancePerHandle) // prevent concurrent initialization
+                lock (nativeLock) // prevent concurrent initialization
                 {
+                    if (disposed) // Dispose() thread ran first
+                    {
+                        return;
+                    }
                     try
                     {
                         var handle = Photon_Audio_In_CreatePusher(instanceCnt, nativePushCallback, (int)sessParam.Category, (int)sessParam.Mode, sessParam.CategoryOptionsToInt());
                         this.handle = handle;
-                        this.instanceID = instanceCnt;
-                        instancePerHandle.Add(instanceCnt++, this);
+                        if (handle == IntPtr.Zero)
+                        {
+                            Error = "Native AudioInPusher creation error";
+                            logger.Log(LogLevel.Error, "[PV] AudioInPusher: " + Error);
+                            return;
+                        }
+                        lock (instancePerHandle)
+                        {
+                            this.instanceID = instanceCnt;
+                            instancePerHandle.Add(instanceCnt++, this);
+                        }
                     }
                     catch (Exception e)
                     {
@@ -51,6 +65,8 @@ namespace Photon.Voice.IOS
         // Using static method and per instance table.
         static int instanceCnt;
         private static Dictionary<int, AudioInPusher> instancePerHandle = new Dictionary<int, AudioInPusher>();
+        // Serializes native create/reset/destroy. Not taken by the push callback which runs on the main thread.
+        private static object nativeLock = new object();
         [MonoPInvokeCallbackAttribute(typeof(CallbackDelegate))]
         private static void nativePushCallback(int instanceID, IntPtr buf, int len)
         {
@@ -62,12 +78,21 @@ namespace Photon.Voice.IOS
             }
             if (ok)
             {
-                instance.push(buf, len);
+                try
+                {
+                    instance.push(buf, len);
+                }
+                catch (Exception e)
+                {
+                    instance.logger.Log(LogLevel.Error, "[PV] AudioInPusher: exception in push callback: " + e);
+                }
             }
         }
 
+        ILogger logger;
         IntPtr handle;
-        int instanceID;
+        int instanceID = -1;
+        bool disposed;
         Action<float[]> pushCallback;
         ObjectFactory<float[], int> bufferFactory;
 
@@ -80,7 +105,9 @@ namespace Photon.Voice.IOS
         }
         private void push(IntPtr buf, int len)
         {
-            if (this.pushCallback != null)
+            var pushCallback = this.pushCallback;
+            var bufferFactory = this.bufferFactory;
+            if (pushCallback != null && bufferFactory != null)
             {
                 var bufManaged = bufferFactory.New(len);
                 Marshal.Copy(buf, bufManaged, 0, len);
@@ -96,7 +123,7 @@ namespace Photon.Voice.IOS
 
         public void Reset()
         {
-            lock (instancePerHandle)
+            lock (nativeLock)
             {
                 if (handle != IntPtr.Zero)
                 {
@@ -110,9 +137,13 @@ namespace Photon.Voice.IOS
             // disopse in a separate thread to avoid pauses in main thread execution
             var t = new Thread(() =>
             {
-                lock (instancePerHandle)
+                lock (nativeLock)
                 {
-                    instancePerHandle.Remove(instanceID);
+                    disposed = true;
+                    lock (instancePerHandle)
+                    {
+                        instancePerHandle.Remove(instanceID);
+                    }
 
                     if (handle != IntPtr.Zero)
                     {

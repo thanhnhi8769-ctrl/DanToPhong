@@ -9,7 +9,6 @@
 // ----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Generic;
 
 namespace Photon.Voice
 {
@@ -35,15 +34,15 @@ namespace Photon.Voice
         protected int sizeofT;
         protected int framePos = 0;
 
-        /// <summary>Append arbitrary-sized buffer and return available full frames.</summary>
+        /// <summary>Append arbitrary-sized buffer and call onFrame for each available full frame (might be none).</summary>
         /// <param name="buf">Array of samples to add.</param>
-        /// <returns>Enumerator of full frames (might be none).</returns>
-        public virtual IEnumerable<T[]> Frame(T[] buf)
+        /// <param name="onFrame">Called with each full frame. The array is reused: it's valid only during the call.</param>
+        public virtual void Frame(T[] buf, Action<T[]> onFrame)
         {
             // quick return in trivial case
             if (frame.Length == buf.Length && framePos == 0)
             {
-                yield return buf;
+                onFrame(buf);
             }
             else
             {
@@ -57,7 +56,7 @@ namespace Photon.Voice
                     bufPos += l;
                     framePos = 0;
 
-                    yield return this.frame;
+                    onFrame(this.frame);
                 }
                 if (bufPos != buf.Length)
                 {
@@ -96,7 +95,7 @@ namespace Photon.Voice
             this.resampleRatioInv = (float)resampleDen / resampleNum;
         }
 
-        public override IEnumerable<T[]> Frame(T[] bufT)
+        public override void Frame(T[] bufT, Action<T[]> onFrame)
         {
             int bufPos = 0;
             int bufLen = bufT.Length / channels * channels;
@@ -117,7 +116,7 @@ namespace Photon.Voice
                                 this.frame[framePos++] = inSampleCh1;
                                 if (framePos == this.frame.Length)
                                 {
-                                    yield return this.frame;
+                                    onFrame(this.frame);
                                     framePos = 0;
                                 }
                                 delta -= resampleDen;
@@ -139,7 +138,7 @@ namespace Photon.Voice
                                 this.frame[framePos++] = inSampleCh2;
                                 if (framePos == this.frame.Length)
                                 {
-                                    yield return this.frame;
+                                    onFrame(this.frame);
                                     framePos = 0;
                                 }
                                 delta -= resampleDen;
@@ -175,7 +174,7 @@ namespace Photon.Voice
                                     frame[framePos++] = inSampleCh1Interp + inSampleCh1InterpChange * deltaK;
                                     if (framePos == frame.Length)
                                     {
-                                        yield return this.frame;
+                                        onFrame(this.frame);
                                         framePos = 0;
                                     }
                                     delta -= resampleDen;
@@ -203,7 +202,7 @@ namespace Photon.Voice
                                     frame[framePos++] = inSampleCh2Interp + inSampleCh2InterpChange * deltaK;
                                     if (framePos == frame.Length)
                                     {
-                                        yield return this.frame;
+                                        onFrame(this.frame);
                                         framePos = 0;
                                     }
                                     delta -= resampleDen;
@@ -237,7 +236,7 @@ namespace Photon.Voice
                                     frame[framePos++] = (short)(inSampleCh1Interp + inSampleCh1InterpChange * deltaK);
                                     if (framePos == frame.Length)
                                     {
-                                        yield return this.frame;
+                                        onFrame(this.frame);
                                         framePos = 0;
                                     }
                                     delta -= resampleDen;
@@ -265,7 +264,7 @@ namespace Photon.Voice
                                     frame[framePos++] = (short)(inSampleCh2Interp + inSampleCh2InterpChange * deltaK);
                                     if (framePos == frame.Length)
                                     {
-                                        yield return this.frame;
+                                        onFrame(this.frame);
                                         framePos = 0;
                                     }
                                     delta -= resampleDen;

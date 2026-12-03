@@ -80,6 +80,7 @@ namespace Photon.Voice.Unity
 
         public override void OutStart()
         {
+            Error = null; // the instance is reused, OutWrite() does nothing while Error is set
             handleCnt++;
             this.handle = handleCnt;
             var err = PhotonVoice_WebAudioAudioOut_Start(handle, frequency, channels, bufferSamples, spatialBlend);

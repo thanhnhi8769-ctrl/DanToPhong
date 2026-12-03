@@ -3,37 +3,44 @@ using System.IO;
 using UnityEngine;
 using UnityEngine.UI;
 
-// Gắn script này vào 1 GameObject bất kỳ trong scene "menu" (ví dụ object MenuUI).
-// Tự tạo thẻ thông tin người chơi ở góc trên bên trái: avatar tròn, tên, @username, ID, xu.
-// Xu và xe tự cập nhật khi ServerClient.Cache đổi (đồng bộ với launcher).
 public class MenuPlayerInfo : MonoBehaviour
 {
     public enum ViTriThe { TrenTrai, TrenPhaiCanhLoa }
 
     [Header("Vị trí")]
     public ViTriThe viTri = ViTriThe.TrenTrai;
-    public float cachMep = 28f;            // cách mép trên (và mép trái nếu đặt bên trái)
-    public float cachMepPhaiCanhLoa = 170f; // khi đặt cạnh loa: cách mép phải bao nhiêu để không đè nút loa
+    public float cachMep = 28f;
+    public float cachMepPhaiCanhLoa = 170f;
 
     [Header("Kích thước")]
     public float kichThuocAvatar = 110f;
-    public bool vienAvatar = true;          // viền vàng mảnh quanh avatar tròn
+    public bool vienAvatar = true;
     public int coChuTen = 32;
     public int coChuUser = 18;
     public int coChuXu = 24;
 
-    // Avatar tải từ server chỉ cần 1 lần mỗi phiên chơi (đổi scene không tải lại)
     private static byte[] avatarCache;
     private static string avatarCacheUser;
 
     private Font font;
     private Sprite hinhTron;
-    private Texture2D texAvatar;            // texture do script này tạo: phải tự hủy khi rời scene
+    private Texture2D texAvatar;
     private RawImage rawAvatar;
     private Text chuChuCai, txtTen, txtUser, txtXu, txtXe;
+    private bool uiSanSang;
 
-    private void OnEnable() { ServerClient.DaCapNhat += CapNhatXuXe; }
-    private void OnDisable() { ServerClient.DaCapNhat -= CapNhatXuXe; }
+    private void OnEnable()
+    {
+        ServerClient.DaCapNhat += CapNhatXuXe;
+        PlayerInventory.OnChanged += CapNhatXuXe;
+        CapNhatXuXe();
+    }
+
+    private void OnDisable()
+    {
+        ServerClient.DaCapNhat -= CapNhatXuXe;
+        PlayerInventory.OnChanged -= CapNhatXuXe;
+    }
 
     private void OnDestroy()
     {
@@ -47,7 +54,7 @@ public class MenuPlayerInfo : MonoBehaviour
 
     private void CapNhatXuXe()
     {
-        if (txtXu == null || txtXe == null) return;
+        if (!uiSanSang || txtXu == null || txtXe == null) return;
         txtXu.text = $"COINS: {PlayerInventory.GetCoins()}";
         try { txtXe.text = "SCOOTER: " + VehicleCatalog.Get(VehicleCatalog.GetSelectedIndex()).name.ToUpper(); }
         catch { }
@@ -56,34 +63,44 @@ public class MenuPlayerInfo : MonoBehaviour
     private async void Start()
     {
         font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        hinhTron = TaoSpriteTron();
-        DungUI();
+        if (font == null)
+            font = Resources.GetBuiltinResource<Font>("Arial.ttf");
 
-        // Hiện ngay dữ liệu có sẵn, rồi cập nhật khi server trả về
-        string user = LauncherArgs.User;
+        hinhTron = TaoSpriteTron();
+        uiSanSang = DungUI();
+        if (!uiSanSang) return;
+
+        string user = LauncherArgs.User ?? "";
         HienThongTin(user, user, "");
 
-        // Avatar: ưu tiên bản đã tải trong phiên này, rồi tới file local do launcher lưu
-        if (avatarCache != null && avatarCacheUser == user)
+        if (!string.IsNullOrWhiteSpace(user) && avatarCache != null &&
+            string.Equals(avatarCacheUser, user, StringComparison.OrdinalIgnoreCase))
+        {
             ApDungBytes(avatarCache);
-        else
+        }
+        else if (!string.IsNullOrWhiteSpace(user))
+        {
             NapAvatarLocal(user);
+        }
 
         if (ServerClient.Ready)
         {
             Resp r = await ServerClient.CallAsync(new Req { command = "LAYTHONGTIN" });
-            if (this == null) return;
+            if (this == null || !uiSanSang) return;
             if (r != null && r.success && r.user != null)
             {
+                if (ServerClient.Cache != null && r.user.coins > ServerClient.Cache.coins)
+                    PlayerInventory.ApplyServerCoins(r.user.coins);
+
                 string ten = string.IsNullOrEmpty(r.user.fullName) ? r.user.username : r.user.fullName;
                 HienThongTin(r.user.username, ten, r.user.racerId);
             }
 
-            // Avatar lưu trong DB: chỉ tải khi chưa có trong phiên này
-            if (avatarCache == null || avatarCacheUser != user)
+            if (!string.IsNullOrWhiteSpace(user) &&
+                (avatarCache == null || !string.Equals(avatarCacheUser, user, StringComparison.OrdinalIgnoreCase)))
             {
                 Resp a = await ServerClient.CallAsync(new Req { command = "LAYAVATAR" });
-                if (this == null) return;
+                if (this == null || !uiSanSang) return;
                 if (a != null && a.success && !string.IsNullOrEmpty(a.avatarBase64))
                 {
                     try
@@ -101,6 +118,8 @@ public class MenuPlayerInfo : MonoBehaviour
 
     private void HienThongTin(string username, string tenHienThi, string racerId)
     {
+        if (!uiSanSang) return;
+
         txtTen.text = tenHienThi;
         txtUser.text = string.IsNullOrEmpty(racerId) ? $"@{username}" : $"@{username}  •  ID {racerId}";
         txtXu.text = $"COINS: {PlayerInventory.GetCoins()}";
@@ -109,9 +128,9 @@ public class MenuPlayerInfo : MonoBehaviour
         chuChuCai.text = string.IsNullOrEmpty(tenHienThi) ? "P" : tenHienThi.Trim()[0].ToString().ToUpperInvariant();
     }
 
-    // Avatar do launcher lưu ở máy: %LocalAppData%\DanToPhong\Avatars\<username>.png
     private void NapAvatarLocal(string username)
     {
+        if (string.IsNullOrWhiteSpace(username)) return;
         try
         {
             string path = Path.Combine(
@@ -129,7 +148,7 @@ public class MenuPlayerInfo : MonoBehaviour
 
     private void ApDungBytes(byte[] bytes)
     {
-        if (rawAvatar == null) return;
+        if (rawAvatar == null || bytes == null || bytes.Length == 0) return;
 
         Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
         if (!tex.LoadImage(bytes)) { Destroy(tex); return; }
@@ -139,18 +158,17 @@ public class MenuPlayerInfo : MonoBehaviour
 
         rawAvatar.texture = tex;
         rawAvatar.gameObject.SetActive(true);
-        chuChuCai.gameObject.SetActive(false);
+        if (chuChuCai != null) chuChuCai.gameObject.SetActive(false);
     }
 
-    // ---------------- dựng UI: avatar 1 bên, chữ 1 bên, nằm ở góc, không khung ----------------
-    private void DungUI()
+    private bool DungUI()
     {
         Canvas canvas = FindFirstObjectByType<Canvas>();
-        if (canvas == null) { Debug.LogError("[MenuPlayerInfo] Không thấy Canvas."); return; }
+        if (canvas == null) { Debug.LogError("[MenuPlayerInfo] Không thấy Canvas."); return false; }
         Transform goc = canvas.rootCanvas.transform;
 
         Color vang = new Color(0.96f, 0.82f, 0.47f);
-        bool phai = viTri == ViTriThe.TrenPhaiCanhLoa;   // đặt bên phải: avatar sát loa, chữ canh phải
+        bool phai = viTri == ViTriThe.TrenPhaiCanhLoa;
         float av = kichThuocAvatar;
         float gap = 16f;
         float rongChu = 360f;
@@ -163,7 +181,6 @@ public class MenuPlayerInfo : MonoBehaviour
         rt.anchoredPosition = new Vector2(phai ? -cachMepPhaiCanhLoa : cachMep, -cachMep);
         rt.sizeDelta = new Vector2(av + gap + rongChu, av + 8f);
 
-        // Avatar
         float ringPad = vienAvatar ? 4f : 0f;
         if (vienAvatar)
         {
@@ -186,7 +203,6 @@ public class MenuPlayerInfo : MonoBehaviour
         chuChuCai = TaoText(khung.transform, "Initial", Mathf.RoundToInt(av * 0.45f), FontStyle.Bold, vang, TextAnchor.MiddleCenter);
         Stretch(chuChuCai.rectTransform);
 
-        // Khối chữ: canh giữa theo chiều dọc của avatar
         TextAnchor can = phai ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
         float xChu = av + ringPad * 2f + gap;
         float hTen = coChuTen + 10f, hUser = coChuUser + 8f, hXu = coChuXu + 8f, hXe = coChuUser + 8f;
@@ -212,9 +228,9 @@ public class MenuPlayerInfo : MonoBehaviour
         ThemBong(txtXe);
 
         root.transform.SetAsLastSibling();
+        return true;
     }
 
-    // Đặt theo mép trái (phai=false) hoặc mép phải (phai=true) của khối; y âm = đi xuống
     private static void DatGoc(RectTransform r, bool phai, float x, float y, float w, float h)
     {
         float c = phai ? 1f : 0f;
@@ -223,7 +239,6 @@ public class MenuPlayerInfo : MonoBehaviour
         r.sizeDelta = new Vector2(w, h);
     }
 
-    // đổ bóng chữ để đọc rõ trên nền hình
     private static void ThemBong(Text t)
     {
         Shadow sh = t.gameObject.AddComponent<Shadow>();

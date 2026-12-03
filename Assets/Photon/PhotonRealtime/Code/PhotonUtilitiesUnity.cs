@@ -29,8 +29,8 @@ namespace Photon.Realtime
     {
         static PhotonUtilitiesUnity()
         {
-            ApplyDefinesRealtimeV4();     // to be used in Realtime v4 (a.k.a. LoadBalancing)
-            //ApplyDefinesRealtimeV5();       // to be used in Realtime v5
+            //ApplyDefinesRealtimeV4();     // to be used in Realtime v4 (a.k.a. LoadBalancing)
+            ApplyDefinesRealtimeV5();       // to be used in Realtime v5
         }
 
         private static void ApplyDefinesRealtimeV4()

@@ -1,5 +1,29 @@
 Photon Voice API Change Log
 
+v2.65 (November 23, 2026)
+   FIXED: various minor issues in error handling, logging, thread safety, disposal, cleanup, native interop and edge cases
+Core:
+   CHANGED: OpusWrapper uses the opus ctl wrappers compiled into all opus v1.6.1 libraries and assumes the _egpv suffix in all library names
+   CHANGED: Opus encoder expected packet loss percentage 30 -> 10
+   CHANGED: Framer calls back for each frame instead of returning an iterator (no allocations on the audio path)
+   CHANGED: malformed events and voice infos are dropped with a log (warning once per voice, then debug) instead of corrupting the stream or throwing
+   FIXED: audio and video encode threads do not rethrow after logging an exception (an unhandled exception on a background thread terminates a .NET process)
+   FIXED: float to short conversions (Convert(), ResampleAndConvert()) clamp out of range samples instead of wrapping around to the opposite sign
+   FIXED: VoiceDetector: negative samples are compared with the threshold too
+   FIXED: LoadBalancingTransport2 frame event: frame event header fields were read without the ByteArraySlice offset
+Unity:
+   FIXED: AudioClipWrapper uses Time.unscaledTime: the playback no longer follows Time.timeScale
+   FIXED: AudioClipWrapper loop wraps without duplicating samples, the tail of the last buffer is cleared when not looping
+UWP:
+   ADDED: UnitySharedVideoTexture D3D12 graphics API support (only D3D11 was supported)
+   FIXED: VideoDecoder lagged after a network or player stall: sample timestamps are set on arrival instead of on the player's request and capped at 100 ms ahead of the playback position
+WebGL:
+   FIXED: heap pointers above 2GB
+   CHANGED: out of memory is reported with the requested and heap sizes, the data is dropped
+FMOD:
+   FIXED: AudioInEnumerator lists only connected drivers (FMOD also reports unplugged ones)
+   FIXED: AudioOutEvent: Stop() releases the event instance before the sound (leaked an instance per Speaker restart), the event callback delegate is kept alive (crash after GC on Mono)
+
 v2.64 (September 30, 2026)
 Core:
    ADDED: Voice::ILogger::Log(LogLevel level, string msg) overload without formatting support

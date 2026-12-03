@@ -4,8 +4,7 @@
 // <copyright company="Exit Games GmbH">Photon Chat Api - Copyright (C) 2018 Exit Games GmbH</copyright>
 // ----------------------------------------------------------------------------------------------------------------------
 
-
-#if UNITY_4_7 || UNITY_5 || UNITY_5_3_OR_NEWER
+#if UNITY_2017_4_OR_NEWER
 #define SUPPORTED_UNITY
 #endif
 
@@ -16,15 +15,9 @@ namespace Photon.Chat
     using UnityEngine;
     #endif
 
+    /// <summary>Configuration options for creating new channels.</summary>
     public class ChannelCreationOptions
     {
-        /// <summary>Default values of channel creation options.</summary>
-        public static ChannelCreationOptions Default = new ChannelCreationOptions();
-        /// <summary>Whether or not the channel to be created will allow client to keep a list of users.</summary>
-        public bool PublishSubscribers { get; set; }
-        /// <summary>Limit of the number of users subscribed to the channel to be created.</summary>
-        public int MaxSubscribers { get; set; }
-
         #if SUPPORTED_UNITY
         [RuntimeInitializeOnLoadMethod]
         private static void Init()
@@ -32,6 +25,13 @@ namespace Photon.Chat
             Default = new ChannelCreationOptions();
         }
         #endif
+
+        /// <summary>Default values of channel creation options.</summary>
+        public static ChannelCreationOptions Default = new ChannelCreationOptions();
+        /// <summary>Whether or not the channel to be created will allow client to keep a list of users.</summary>
+        public bool PublishSubscribers { get; set; }
+        /// <summary>Limit of the number of users subscribed to the channel to be created.</summary>
+        public int MaxSubscribers { get; set; }
 
         #if CHAT_EXTENDED
         public System.Collections.Generic.Dictionary<string, object> CustomProperties { get; set; }

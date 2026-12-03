@@ -2,9 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
-using Photon.Pun;
 using Unity.Cinemachine;
-using Hashtable = ExitGames.Client.Photon.Hashtable;
 
 public class GameNetworkManager : MonoBehaviour
 {
@@ -19,23 +17,17 @@ public class GameNetworkManager : MonoBehaviour
     public float doCaoThaXe = 0.05f;
 
     [Header("Mạng (tăng để xe người khác chạy êm hơn)")]
-    [Tooltip("Số gói gửi lên server mỗi giây (mặc định Photon = 30)")]
+    [Tooltip("Tần suất gửi input chuyển động đến server qua UDP.")]
     public int tanSoGui = 20;
-    [Tooltip("Số lần đồng bộ vị trí xe mỗi giây (mặc định Photon = 10 nên xe người khác bị giật)")]
+    [Tooltip("Tần suất hiển thị snapshot do server phát.")]
     public int tanSoDongBo = 10;
 
     [Header("Chẩn đoán")]
     public bool hienThongTinDebugXe = false;
 
-    private const float CHU_KY_QUET_SKIN = 1.5f;
-
     private bool daTaoXe = false;
     private static bool daDangKySceneLoaded = false;
 
-    private readonly Dictionary<int, int> xeDaApSkin = new Dictionary<int, int>();
-    private float thoiDiemQuetTiepTheo = 0f;
-
-    // Renderer đã được tách material riêng (mỗi xe một bản, tránh dùng chung màu giữa các xe)
     private static readonly RaycastHit[] bufferRay = new RaycastHit[32];
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -56,25 +48,10 @@ public class GameNetworkManager : MonoBehaviour
 
     private static void KiemTraVaTaoManager(Scene scene)
     {
-        string ten = scene.name.ToLower();
+        string ten = scene.name;
 
-        if (ten.Contains("select")) return;
+        if (!SceneNames.IsRaceMap(ten)) return;
 
-        if (ten == "game")
-        {
-            string m = LayMapDaChon();
-            if (!string.IsNullOrEmpty(m) && m != "game" && Application.CanStreamedLevelBeLoaded(m))
-            {
-                // Đang ở trong phòng Online thì dùng hàm load scene của Photon, chơi Offline thì dùng của Unity
-                if (PhotonNetwork.InRoom) PhotonNetwork.LoadLevel(m);
-                else SceneManager.LoadScene(m);
-                return;
-            }
-        }
-
-        if (!ten.Contains("game")) return;
-
-        // Kiểm tra theo ĐÚNG scene vừa nạp (scene cũ có thể chưa kịp bị huỷ)
         bool daCo = false;
         foreach (GameNetworkManager g in FindObjectsByType<GameNetworkManager>(FindObjectsSortMode.None))
         {
@@ -88,47 +65,42 @@ public class GameNetworkManager : MonoBehaviour
             obj.AddComponent<GameNetworkManager>();
         }
     }
-
     private static string LayMapDaChon()
     {
-        if (PhotonNetwork.InRoom
-            && PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue("Map", out object v)
-            && v is string s && !string.IsNullOrEmpty(s))
-            return s;
-
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.RoomMap))
+            return LauncherArgs.RoomMap;
         return PlayerInventory.GetSelectedMap();
     }
 
     public static string LayTenSceneVaoGame()
     {
         string m = LayMapDaChon();
-        return (!string.IsNullOrEmpty(m) && m != "game" && Application.CanStreamedLevelBeLoaded(m)) ? m : "game";
+        m = SceneNames.NormalizeMap(m);
+        return Application.CanStreamedLevelBeLoaded(m) ? m : SceneNames.DefaultMap;
     }
 
     private void Start()
     {
         if (SceneManager.GetActiveScene().name.ToLower().Contains("select")) return;
 
-        PhotonNetwork.IsMessageQueueRunning = true;
-        PhotonNetwork.SendRate = Mathf.Clamp(tanSoGui, 10, 60);
-        PhotonNetwork.SerializationRate = Mathf.Clamp(tanSoDongBo, 10, PhotonNetwork.SendRate);
         TuDongTimSpawnPointsNeuThieu();
-        xeDaApSkin.Clear();
         daTaoXe = false;
+        if (LauncherArgs.IsSpectating)
+        {
+            TcpGameplaySync sync = GetComponent<TcpGameplaySync>();
+            if (sync == null) sync = gameObject.AddComponent<TcpGameplaySync>();
+            sync.ConfigureSpectator();
+            return;
+        }
         StartCoroutine(ChoVaoPhongVaSinhXe());
     }
 
-    // Rời game (thoát / về menu / đổi map): bật bộ đếm chờ ở lobby để game kịp dọn và tải lại
-    
-        private void OnDestroy()
+    private void OnDestroy()
     {
-        if (daTaoXe && (!PhotonNetwork.IsConnected || !PhotonNetwork.InRoom))
+        if (daTaoXe)
             VaoGameCooldown.BatDau();
     }
 
-
-    // OnGUI chạy 2 lần mỗi frame và sinh rác ngay cả khi không vẽ gì: chỉ biên dịch khi cần debug
-    // (thêm XE_DEBUG vào Project Settings > Player > Scripting Define Symbols để bật lại)
 #if XE_DEBUG
     private void OnGUI()
     {
@@ -145,9 +117,6 @@ public class GameNetworkManager : MonoBehaviour
 
     private void Update()
     {
-        if (Time.unscaledTime < thoiDiemQuetTiepTheo) return;
-        thoiDiemQuetTiepTheo = Time.unscaledTime + CHU_KY_QUET_SKIN;
-        QuetVaApSkinXeMoi();
     }
 
     private static bool ChuaChuoi(string s, string tuKhoa)
@@ -203,14 +172,28 @@ public class GameNetworkManager : MonoBehaviour
 
     private IEnumerator ChoVaoPhongVaSinhXe()
     {
-        if (PhotonNetwork.IsConnected)
+        Resp roomState = null;
+        bool hasValidRoomState = false;
+
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
         {
-            float timeout = 10f;
-            while ((!PhotonNetwork.InRoom || !PhotonNetwork.IsConnectedAndReady) && timeout > 0f)
-            {
-                timeout -= Time.unscaledDeltaTime;
+            var stateRequest = ServerClient.CallAsync(new Req { command = "ROOM_STATE" });
+            float stateDeadline = Time.unscaledTime + 8f;
+            while (!stateRequest.IsCompleted && Time.unscaledTime < stateDeadline)
                 yield return null;
-            }
+
+            if (stateRequest.IsCompleted)
+                roomState = stateRequest.Result;
+
+            hasValidRoomState = roomState != null && roomState.success;
+            if (!hasValidRoomState)
+                Debug.LogWarning("[GameNetworkManager] Authoritative room state was unavailable; using cached spawn and vehicle selection.");
+            else
+                LauncherArgs.SpawnIndex = Mathf.Clamp(roomState.slot, 0, 3);
+        }
+        else
+        {
+            LauncherArgs.SpawnIndex = 0;
         }
 
         yield return new WaitForSecondsRealtime(0.25f);
@@ -218,16 +201,12 @@ public class GameNetworkManager : MonoBehaviour
         if (daTaoXe) yield break;
         daTaoXe = true;
 
-        if (GameObject.Find("XE_CUA_TOI") != null) yield break;
-
         Vector3 viTriSpawn = DatLenMatDuong(new Vector3(3f, 2f, 4f));
         Quaternion gocSpawn = Quaternion.identity;
 
         if (spawnPoints != null && spawnPoints.Length > 0 && spawnPoints[0] != null)
         {
-            int playerIndex = (PhotonNetwork.InRoom && PhotonNetwork.LocalPlayer.ActorNumber > 0)
-                ? (PhotonNetwork.LocalPlayer.ActorNumber - 1) % spawnPoints.Length
-                : 0;
+            int playerIndex = Mathf.Clamp(LauncherArgs.SpawnIndex, 0, Mathf.Min(3, spawnPoints.Length - 1));
 
             Transform chosenSpawn = spawnPoints[playerIndex];
             gocSpawn = chosenSpawn.rotation;
@@ -237,70 +216,96 @@ public class GameNetworkManager : MonoBehaviour
         }
 
         int indexXe = VehicleCatalog.GetSelectedIndex();
-        GameObject xe = null;
-
-        if (PhotonNetwork.IsConnected)
+        if (hasValidRoomState && roomState.roomPlayers != null)
         {
-            if (!PhotonNetwork.InRoom)
+            foreach (RoomPlayerDto player in roomState.roomPlayers)
             {
-                Debug.LogError("[NETWORK] Đang kết nối Photon nhưng chưa vào Room!");
-                yield break;
-            }
-
-            try
-            {
-                Hashtable trangBi = new Hashtable
+                if (player != null &&
+                    string.Equals(player.username, LauncherArgs.User, System.StringComparison.OrdinalIgnoreCase))
                 {
-                    { "Scooter", indexXe },
-                    { "Helmet", PlayerInventory.GetEquippedIndex("Helmet") },
-                    { "Character", PlayerInventory.GetEquippedIndex("Character") }
-                };
-                PhotonNetwork.LocalPlayer.SetCustomProperties(trangBi);
+                    indexXe = Mathf.Clamp(player.vehicleIndex, 0, 24);
+                    break;
+                }
             }
-            catch (System.Exception ex)
-            {
-                Debug.LogWarning($"[NETWORK] Could not sync player equipment properties: {ex.Message}");
-            }
-
-            object[] dataKhoiTao = new object[] { indexXe };
-            xe = PhotonNetwork.Instantiate(tenPrefabXeGoc, viTriSpawn, gocSpawn, 0, dataKhoiTao);
         }
-        else
+
+        GameObject xe = GameObject.Find("XE_CUA_TOI");
+
+        if (xe == null)
         {
             GameObject prefab = Resources.Load<GameObject>(tenPrefabXeGoc);
             if (prefab != null)
                 xe = Instantiate(prefab, viTriSpawn, gocSpawn);
         }
 
-        if (xe != null)
+        if (xe == null)
         {
-            xe.name = "XE_CUA_TOI";
-            xe.SetActive(true);
-
-            NangXeKhoiMatDuong(xe, viTriSpawn.y - doCaoThaXe);
-            KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
-
-            PhotonView pvXe = xe.GetComponent<PhotonView>();
-            if (pvXe != null) xeDaApSkin[pvXe.ViewID] = indexXe;
-
-            xe.SendMessage("LuuDiemXuatPhat", SendMessageOptions.DontRequireReceiver);
-
-            CinemachineCamera cam = FindFirstObjectByType<CinemachineCamera>();
-            if (cam != null)
-            {
-                Transform diemBamCam = xe.transform.Find("pointFollowTarget");
-                cam.Target.TrackingTarget = (diemBamCam != null) ? diemBamCam : xe.transform;
-            }
-
-            StartCoroutine(DamBaoMauXeSauKhiSpawn(xe, indexXe));
+            Debug.LogError("[GameNetworkManager] Could not create the local scooter; Resources/" + tenPrefabXeGoc + " is missing.");
+            yield break;
         }
+
+        xe.name = "XE_CUA_TOI";
+        xe.SetActive(true);
+
+        bool appliedServerTransform = false;
+        if (hasValidRoomState && roomState.gamePlayers != null)
+        {
+            foreach (GamePlayerDto player in roomState.gamePlayers)
+            {
+                if (player == null ||
+                    !string.Equals(player.username, LauncherArgs.User, System.StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                Vector3 serverPos = new Vector3(player.positionX, player.positionY, player.positionZ);
+                if (serverPos.sqrMagnitude > 0.0001f)
+                {
+                    Vector3 matDat = DatLenMatDuong(serverPos);
+                    xe.transform.SetPositionAndRotation(
+                        new Vector3(serverPos.x, matDat.y, serverPos.z),
+                        Quaternion.Euler(player.rotationX, player.rotationY, player.rotationZ));
+                    Rigidbody body = xe.GetComponent<Rigidbody>();
+                    if (body != null)
+                        body.position = xe.transform.position;
+                    Physics.SyncTransforms();
+                    appliedServerTransform = true;
+                }
+                break;
+            }
+        }
+
+        if (!appliedServerTransform)
+            NangXeKhoiMatDuong(xe, viTriSpawn.y - doCaoThaXe);
+
+        scooter controller = xe.GetComponent<scooter>();
+        if (controller != null) controller.ApDungMauXe(indexXe, true);
+        else KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
+        if (!string.IsNullOrWhiteSpace(LauncherArgs.Room))
+        {
+            TcpGameplaySync sync = GetComponent<TcpGameplaySync>();
+            if (sync == null) sync = gameObject.AddComponent<TcpGameplaySync>();
+            sync.ConfigureLocalCar(xe, indexXe, Mathf.Clamp(tanSoGui, 15, 20));
+            sync.ConfigureRoomState(roomState);
+        }
+
+        xe.SendMessage("LuuDiemXuatPhat", SendMessageOptions.DontRequireReceiver);
+
+        CinemachineCamera cam = FindFirstObjectByType<CinemachineCamera>();
+        if (cam != null)
+        {
+            Transform diemBamCam = xe.transform.Find("pointFollowTarget");
+            cam.Target.TrackingTarget = (diemBamCam != null) ? diemBamCam : xe.transform;
+        }
+
+        StartCoroutine(DamBaoMauXeSauKhiSpawn(xe, indexXe));
     }
 
-    // Chỉ áp lại 1 lần sau spawn (trước đây 2 lần, mỗi lần dựng lại bảng node + SyncTransforms)
     private IEnumerator DamBaoMauXeSauKhiSpawn(GameObject xe, int indexXe)
     {
         yield return new WaitForSeconds(0.2f);
-        if (xe != null) KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
+        if (xe == null) yield break;
+        scooter sc = xe.GetComponent<scooter>();
+        if (sc != null) sc.ApDungMauXe(indexXe, true);
+        else KichHoatDungMauXe(xe, indexXe, kichThuocXeChuan);
     }
 
     private void NangXeKhoiMatDuong(GameObject xe, float matDuongY)
@@ -351,45 +356,6 @@ public class GameNetworkManager : MonoBehaviour
         return thap == float.MaxValue ? float.NaN : thap;
     }
 
-    // Xe người khác: mỗi xe lấy màu theo InstantiationData của CHÍNH xe đó.
-    // CustomProperties của người chơi chỉ dùng khi xe không có InstantiationData.
-    private void QuetVaApSkinXeMoi()
-    {
-        if (!PhotonNetwork.IsConnectedAndReady || !PhotonNetwork.InRoom) return;
-
-        List<scooter> ds = scooter.TatCaXe;
-        if (ds.Count <= 1) return;
-
-        for (int k = 0; k < ds.Count; k++)
-        {
-            scooter sc = ds[k];
-            if (sc == null) continue;
-
-            if (!sc.TryGetComponent(out PhotonView pv) || pv.IsMine) continue;
-
-            int idx = -1;
-            object[] dt = pv.InstantiationData;
-            if (dt != null && dt.Length > 0 && dt[0] != null)
-            {
-                idx = System.Convert.ToInt32(dt[0]);
-            }
-            else if (pv.Owner != null && pv.Owner.CustomProperties != null &&
-                     pv.Owner.CustomProperties.TryGetValue("Scooter", out object propVal) && propVal != null)
-            {
-                idx = System.Convert.ToInt32(propVal);
-            }
-
-            if (idx < 0) continue;
-
-            if (xeDaApSkin.TryGetValue(pv.ViewID, out int daAp) && daAp == idx)
-                continue;
-
-            sc.ApDungMauXe(idx);
-            xeDaApSkin[pv.ViewID] = idx;
-        }
-    }
-
-    // Bảng tên -> node dựng 1 lần cho mỗi lần áp màu
     private static Transform bangGoc;
     private static readonly Dictionary<string, Transform> bangNode = new Dictionary<string, Transform>();
     private static readonly List<Transform> bufferNode = new List<Transform>(256);
@@ -575,12 +541,10 @@ public class GameNetworkManager : MonoBehaviour
 
         if (coDuLieu)
         {
-            // ApplyPaint uses per-renderer property blocks; source/prefab materials stay unchanged.
             VehicleCatalog.ApplyPaint(mauDuocChon.gameObject, du.color);
         }
     }
 
-    // Chỉ dùng bounds của renderer (đọc thẳng từ transform) nên không cần SyncTransforms ở đây
     private static void DongBoBoxColliderThanXe(GameObject xeRoot, Transform mauDuocChon)
     {
         Bounds bWorld = new Bounds();

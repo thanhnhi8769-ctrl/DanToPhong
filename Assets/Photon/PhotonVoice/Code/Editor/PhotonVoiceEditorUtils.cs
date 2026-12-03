@@ -14,7 +14,7 @@ namespace Photon.Voice.Unity.Editor
     [InitializeOnLoad] // calls static constructor when script is recompiled
     public static class PhotonVoiceEditorUtils
     {
-        public const string PHOTON_VOICE_DEFINE_SYMBOL = "PHOTON_VOICE_R4";
+        public const string PHOTON_VOICE_DEFINE_SYMBOL = "PHOTON_VOICE_R5";
         public const string PHOTON_VIDEO_DISABLED_DEFINE_SYMBOL = "PHOTON_VOICE_VIDEO_DISABLED";
         public const string PHOTON_VIDEO_DEFINE_SYMBOL = "PHOTON_VOICE_VIDEO_ENABLE";
         public const string PHOTON_VIDEO_AVAILABLE_DEFINE_SYMBOL = "PHOTON_VOICE_VIDEO_AVAILABLE";

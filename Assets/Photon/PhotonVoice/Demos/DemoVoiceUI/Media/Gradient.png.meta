@@ -1,12 +1,5 @@
 fileFormatVersion: 2
 guid: 6c4246dd80904b747bd0f2b32a4b5bef
-AssetOrigin:
-  serializedVersion: 1
-  productId: 130518
-  packageName: Photon Voice 2
-  packageVersion: 2.64
-  assetPath: Assets/Photon/PhotonVoice/Demos/DemoVoiceUI/Media/Gradient.png
-  uploadId: 1012102
 TextureImporter:
   internalIDToNameTable:
   - first:

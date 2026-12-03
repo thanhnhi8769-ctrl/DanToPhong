@@ -67,7 +67,10 @@ namespace Photon.Voice
                 set
                 {
                     output = value;
-                    encoder.Output = value;
+                    if (encoder != null) // null if the creation failed (see Error)
+                    {
+                        encoder.Output = value;
+                    }
                 }
                 get { return output; }
             }
@@ -161,6 +164,13 @@ namespace Photon.Voice
 
             public void Open(VoiceInfo i)
             {
+                // the info comes from the remote peer and the output buffer is sized from it
+                if (i.FrameDurationUs <= 0 || i.FrameDurationUs > 120000) // Opus frames are at most 120 ms
+                {
+                    Error = "frame duration " + i.FrameDurationUs + "us is outside the Opus range";
+                    logger.Log(LogLevel.Error, "[PV] OpusCodec.Decoder: " + Error);
+                    return;
+                }
                 try
                 {
 #pragma warning disable CS0162 // Unreachable code detected (AsyncAPI is const)

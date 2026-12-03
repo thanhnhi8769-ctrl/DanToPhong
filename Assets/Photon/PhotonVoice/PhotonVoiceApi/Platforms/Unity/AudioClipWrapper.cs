@@ -14,7 +14,7 @@ namespace Photon.Voice.Unity
         public AudioClipWrapper(AudioClip audioClip)
         {
             this.audioClip = audioClip;
-            startTime = Time.time;
+            startTime = Time.unscaledTime;
         }
         private bool playing = true;
         public bool Read(float[] buffer)
@@ -24,22 +24,28 @@ namespace Photon.Voice.Unity
                 return false;
             }
 
-            var playerPos = (int)((Time.time - startTime) * audioClip.frequency);
+            var playerPos = (int)((Time.unscaledTime - startTime) * audioClip.frequency);
             var bufferSamplesCount = buffer.Length / audioClip.channels;
             if (playerPos > readPos + bufferSamplesCount)
             {
-                this.audioClip.GetData(buffer, readPos);
+                if (!this.audioClip.GetData(buffer, readPos)) // e.g. clip data not loaded
+                {
+                    return false;
+                }
                 readPos += bufferSamplesCount;
 
+                // GetData() wraps around and reads the clip start into the buffer tail
                 if (readPos >= audioClip.samples)
                 {
                     if (this.Loop)
                     {
-                        readPos = 0;
-                        startTime = Time.time;
+                        readPos -= audioClip.samples;
+                        startTime += (float)audioClip.samples / audioClip.frequency;
                     }
                     else
                     {
+                        var tail = (readPos - audioClip.samples) * audioClip.channels;
+                        System.Array.Clear(buffer, buffer.Length - tail, tail);
                         playing = false;
                     }
                 }

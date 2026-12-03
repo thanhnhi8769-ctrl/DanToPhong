@@ -7,8 +7,8 @@ public class MenuController : MonoBehaviour
 {
     [Header("Tên Scene")]
     [Tooltip("Nút Play dẫn tới Lobby (chọn xe/map sẽ làm trong Lobby sau khi vào phòng)")]
-    public string tenSceneLobby = "LobbyScene";
-    public string tenSceneShop = "ShopScene";
+    public string tenSceneLobby = SceneNames.Lobby;
+    public string tenSceneShop = SceneNames.Shop;
 
     [Header("Xác nhận thoát (tùy chọn)")]
     [Tooltip("Gán panel xác nhận nếu muốn ESC hỏi trước khi thoát. Để trống thì ESC thoát luôn.")]
@@ -23,6 +23,9 @@ public class MenuController : MonoBehaviour
     private void Start()
     {
         Time.timeScale = 1f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+
         if (panelXacNhanThoat != null) panelXacNhanThoat.SetActive(false);
 
         if (hieuUngNut) GanHieuUngChoMoiNut();
@@ -36,7 +39,6 @@ public class MenuController : MonoBehaviour
 
         if (panelXacNhanThoat != null)
         {
-            // ESC bật/tắt panel xác nhận
             panelXacNhanThoat.SetActive(!panelXacNhanThoat.activeSelf);
         }
         else
@@ -76,6 +78,7 @@ public class MenuController : MonoBehaviour
     {
         if (dangChuyenScene) return;
         dangChuyenScene = true;
+        Time.timeScale = 1f;
 
         Log("Đã thoát game!");
 
@@ -92,8 +95,13 @@ public class MenuController : MonoBehaviour
     private void ChuyenScene(string tenScene)
     {
         if (dangChuyenScene) return;
-        dangChuyenScene = true;
+        if (string.IsNullOrWhiteSpace(tenScene) || !Application.CanStreamedLevelBeLoaded(tenScene))
+        {
+            UnityEngine.Debug.LogWarning($"[MenuController] Scene '{tenScene}' is missing or not in Build Settings.");
+            return;
+        }
 
+        dangChuyenScene = true;
         Time.timeScale = 1f;
         SceneManager.LoadScene(tenScene);
     }
