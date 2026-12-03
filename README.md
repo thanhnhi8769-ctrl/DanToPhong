@@ -316,28 +316,3 @@ must remain outside this repository.
 - The project is not yet demonstrated as release-ready multiplayer software;
   consult the requirements checklist for incomplete gameplay/server work.
 
-### Test status
-
-| Test | Status | Scope |
-|---|---|---|
-| TC01 | PASS | Local TCP reachability observation only; not a two-network test. |
-| TC02 | BLOCKED | No two clients on independent networks. |
-| TC03 | PARTIAL | Four authenticated racers sent signed UDP movement; all four server positions appeared in sequenced TCP snapshots, and an additional client spectated. Unity GUI remains unverified. [Latest log](docs/evidence/local-protocol-integration-20261127-213927.log). |
-| TC04 | PARTIAL | Prior SMTP delivery is recorded; DB-backed checks verified wrong/expired/single-use OTP, five-attempt lockout, login limiter, and persisted email on login. Launcher email/code flow remains unverified. [Latest log](docs/evidence/local-protocol-integration-20261127-213927.log). |
-| TC05 | PASS | Four pinned TLS/plaintext cases on loopback; see evidence index. |
-| TC06 | PASS | Prior sanitized local capture; see evidence index. |
-| TC07 | PARTIAL | Protocol harness verified disconnect/reconnect within grace period and loss of in-memory room state after server restart; GUI remains unverified. [Latest log](docs/evidence/local-protocol-integration-20261127-213927.log). |
-| TC08 | PASS | Unity player build only; no gameplay/network proof. |
-| TC09 | PASS | In-memory protocol/framing and queue smoke only. |
-| TC10 | PARTIAL | 50 anonymous loopback clients, p95 1.7 ms/max 5.2 ms with an incomplete-header slow sender, malformed and oversized frame rejection; no authenticated gameplay load or Clumsy. [Latest log](docs/evidence/local-protocol-integration-20261127-213927.log). |
-| TC11–TC12 | PASS | Prior sanitized Npcap loopback capture; not proof of Internet behavior. |
-| T1 | PASS | Loopback listener observed; does not show public reachability. |
-| T2–T8 | PARTIAL | Latest protocol run passed; four clients authenticated, room/snapshot and chat tests passed, and reconnect/shutdown paths were checked. Launcher/Unity GUI still requires manual verification. [Latest log](docs/evidence/local-protocol-integration-20261127-213927.log). |
-
-Current evidence and test scope are indexed in
-[docs/evidence/README.md](docs/evidence/README.md); the detailed requirement
-mapping is in [docs/requirements-traceability.md](docs/requirements-traceability.md).
-The manual capture plan is in
-[docs/evidence/screenshot-checklist.md](docs/evidence/screenshot-checklist.md).
-The canonical implementation, operations and test report is
-[BAO_CAO_DO_AN_NHAP_MON_MANG.md](BAO_CAO_DO_AN_NHAP_MON_MANG.md).
