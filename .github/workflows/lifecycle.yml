@@ -1,0 +1,48 @@
+name: Start or stop AWS environment
+
+# Tắt EC2 + RDS khi không dùng để tiết kiệm tiền.
+# Lưu ý: AWS tự bật lại RDS đã stop sau 7 ngày.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "start hoặc stop"
+        type: choice
+        options: [start, stop]
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      INSTANCE_ID: ${{ vars.INSTANCE_ID }}
+      DB_INSTANCE_ID: ${{ vars.DB_INSTANCE_ID }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Start (RDS trước, rồi EC2)
+        if: inputs.action == 'start'
+        run: |
+          aws rds start-db-instance --db-instance-identifier "$DB_INSTANCE_ID" \
+            || echo "RDS có thể đã chạy rồi."
+          aws rds wait db-instance-available --db-instance-identifier "$DB_INSTANCE_ID"
+          aws ec2 start-instances --instance-ids "$INSTANCE_ID" > /dev/null
+          aws ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+          echo "Đã bật RDS và EC2."
+
+      - name: Stop (EC2 trước, rồi RDS)
+        if: inputs.action == 'stop'
+        run: |
+          aws ec2 stop-instances --instance-ids "$INSTANCE_ID" > /dev/null
+          aws ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+          aws rds stop-db-instance --db-instance-identifier "$DB_INSTANCE_ID" > /dev/null \
+            || echo "RDS có thể đã dừng rồi."
+          echo "Đã tắt EC2 và RDS."

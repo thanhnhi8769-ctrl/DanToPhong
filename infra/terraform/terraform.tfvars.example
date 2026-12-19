@@ -1,0 +1,12 @@
+# Copy thành terraform.tfvars (file này nằm trong .gitignore) rồi sửa.
+
+region = "us-east-1"
+
+# IP công khai của bạn/tester, dạng /32. Xem IP bằng: curl https://checkip.amazonaws.com
+allowed_game_cidrs = ["203.0.113.10/32"]
+
+# Nếu tài khoản AWS đã có OIDC provider của GitHub, đổi thành false.
+create_github_oidc_provider = true
+
+# Có domain riêng thì điền, để trống = dùng Elastic IP.
+certificate_host = ""
