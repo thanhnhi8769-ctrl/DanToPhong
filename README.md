@@ -1,54 +1,73 @@
-# Dân Tổ Phóng
+<h1 align="center">🛵 DÂN TỔ PHÓNG</h1>
 
-Unity scooter-racing game with a WinForms C# Launcher, a C# TCP service on
-port 9000, and SQL Server. The client-to-server TCP transport and application
-protocol are written by this team. MailKit is used only by the Server for
-outbound email to SMTP and by the SMTP smoke-test sample; it is not used for
-client-to-server networking.
+<p align="center">
+  <a href="https://unity.com/"><img src="https://img.shields.io/badge/Unity-scooter%20racing-000000?style=for-the-badge&logo=unity&logoColor=white" alt="Unity"></a>
+  <a href="https://learn.microsoft.com/dotnet/desktop/winforms/"><img src="https://img.shields.io/badge/C%23-WinForms%20Launcher-239120?style=for-the-badge&logo=dotnet&logoColor=white" alt="C#"></a>
+  <a href="https://www.rfc-editor.org/rfc/rfc9293"><img src="https://img.shields.io/badge/TCP%2FTLS-9000-0078D4?style=for-the-badge" alt="TCP"></a>
+  <a href="https://www.microsoft.com/sql-server"><img src="https://img.shields.io/badge/SQL-Server-CC2927?style=for-the-badge" alt="SQL Server"></a>
+  <a href="https://aws.amazon.com/"><img src="https://img.shields.io/badge/AWS-deployment%20notes-FF9900?style=for-the-badge" alt="AWS"></a>
+</p>
 
-The canonical submission report is
-[BAO_CAO_DO_AN_NHAP_MON_MANG.md](BAO_CAO_DO_AN_NHAP_MON_MANG.md).
+Unity scooter-racing game with a WinForms C# Launcher, a C# TCP service on port 9000, and SQL Server. The client-to-server TCP transport and application protocol are written by this team. MailKit is used only by the Server for outbound email to SMTP and by the SMTP smoke-test sample; it is not used for client-to-server networking.
 
-## Contents
+## 📑 Contents
 
-1. [Architecture and current limits](#architecture-and-current-limits)
-2. [Local prerequisites and configuration](#local-prerequisites-and-configuration)
-3. [Local test](#local-test)
-4. [Two GUI clients on one machine](#run-two-gui-clients-on-one-machine)
-5. [Build and run](#build-and-run)
-6. [AWS deployment notes](#aws-deployment-notes)
-7. [SMTP and OTP](#smtp-and-otp)
-8. [Security and verification](#security-and-verification)
+1. 🏗️ [Architecture and current limits](#architecture-and-current-limits)
+2. ⚙️ [Local prerequisites and configuration](#local-prerequisites-and-configuration)
+3. 🧪 [Local test](#local-test)
+4. 👥 [Two GUI clients on one machine](#run-two-gui-clients-on-one-machine)
+5. 🔨 [Build and run](#build-and-run)
+6. ☁️ [AWS deployment notes](#aws-deployment-notes)
+7. 📧 [SMTP and OTP](#smtp-and-otp)
+8. 🔐 [Security and verification](#security-and-verification)
 
-## Architecture and current limits
+---
 
-```text
-WinForms Launcher ── TCP/TLS 9000 ── .NET Server ── SQL Server / RDS
-        │                                  └── SMTP for OTP
-        └── launches Unity
+<a id="architecture-and-current-limits"></a>
 
-Unity Solo: local physics
-Unity multiplayer: TCP/TLS 9000 for auth/events/snapshots + UDP 9000 for movement input
+## 🏗️ Architecture and current limits
+
+```mermaid
+flowchart LR
+    L["🖥️ WinForms Launcher"] -- "TCP/TLS 9000" --> S["⚙️ .NET Server"]
+    S --> DB[("🗄️ SQL Server / RDS")]
+    S --> M["📧 SMTP for OTP"]
+    L -- "launches" --> U["🎮 Unity"]
+
+    classDef client fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef server fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef data fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    classDef mail fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    class L,U client
+    class S server
+    class DB data
+    class M mail
 ```
+
+- 🏍️ **Unity Solo:** local physics
+- 🌐 **Unity multiplayer:** TCP/TLS 9000 for auth/events/snapshots + UDP 9000 for movement input
 
 The TCP framing is a 4-byte big-endian length followed by UTF-8 JSON. The
 Launcher/server protocol supports account, OTP and application data. A partial
 room/gameplay path implements room membership, 20 Hz UDP movement input with
 session/IP and sequence checks, simplified server-side kinematics, configured
 checkpoint/finish gate checks, and an authenticated TCP/TLS stream for ordered
-events and nominal 20 Hz snapshots. UDP is not encrypted and has no independent
-cryptographic integrity protection; state snapshots remain reliable and
-sequenced on TCP. The server has in-memory
-spectate/reconnect paths (120-second
-disconnect grace) and server-side winner rewards, but these paths have not
-been verified in a live match. The model is not full Unity vehicle/track
-physics. A client may request its own elimination, but that request no longer
-declares another player the winner or grants a winner reward; the server awards
-a winner only after its finish-gate check. Elimination itself is still not
-physics-authoritative, so gameplay is not release-ready. Room state is
-process-local and is lost on server restart. See
-[docs/protocol.md](docs/protocol.md) and
-[docs/requirements-checklist.md](docs/requirements-checklist.md).
+events and nominal 20 Hz snapshots.
+
+> [!WARNING]
+> UDP is not encrypted and has no independent
+> cryptographic integrity protection; state snapshots remain reliable and
+> sequenced on TCP. The server has in-memory
+> spectate/reconnect paths (120-second
+> disconnect grace) and server-side winner rewards, but these paths have not
+> been verified in a live match. The model is not full Unity vehicle/track
+> physics. A client may request its own elimination, but that request no longer
+> declares another player the winner or grants a winner reward; the server awards
+> a winner only after its finish-gate check. Elimination itself is still not
+> physics-authoritative, so gameplay is not release-ready. Room state is
+> process-local and is lost on server restart. See
+> [docs/protocol.md](docs/protocol.md) and
+> [docs/requirements-checklist.md](docs/requirements-checklist.md).
 
 The network stack is team-developed: TCP framing is 4-byte big-endian length
 plus UTF-8 JSON on port 9000 with TLS pinning; signed UDP movement datagrams
@@ -57,19 +76,23 @@ events, or snapshots. The server authenticates and sequences datagrams but
 does not encrypt their control values; see
 [docs/protocol.md](docs/protocol.md) for wire formats and limitations.
 
-Diagrams: [architecture](docs/diagrams/architecture.png),
+🗺️ Diagrams: [architecture](docs/diagrams/architecture.png),
 [application flow](docs/diagrams/application-flow.png),
 [GUI wireframe](docs/diagrams/gui-wireframe.png), and
 [user stories](docs/diagrams/user-stories.png).
 
-## Local prerequisites and configuration
+---
 
-- Windows 10/11 and the .NET SDK/Desktop Runtime required by the projects.
-- Unity Editor version from `ProjectSettings/ProjectVersion.txt` to build the
+<a id="local-prerequisites-and-configuration"></a>
+
+## ⚙️ Local prerequisites and configuration
+
+- 🪟 Windows 10/11 and the .NET SDK/Desktop Runtime required by the projects.
+- 🎮 Unity Editor version from `ProjectSettings/ProjectVersion.txt` to build the
   game.
-- A SQL Server database for server runtime. Never expose database port 1433
+- 🗄️ A SQL Server database for server runtime. Never expose database port 1433
   publicly.
-- SMTP account/runtime configuration only if testing email OTP.
+- 📧 SMTP account/runtime configuration only if testing email OTP.
 
 The server reads its database, SMTP, TLS and listener settings from environment
 variables. Supply secret values through a local secret manager or environment;
@@ -89,7 +112,9 @@ TLS listens on all interfaces by default; `DANTOPHONG_LISTEN_ADDRESS` can bind
 to a specific IP. Plaintext mode is always loopback-only and must be explicitly
 enabled for isolated testing.
 
-### Local test
+<a id="local-test"></a>
+
+### 🧪 Local test
 
 Use the test runner for the normal local setup. It requires the already-running
 Docker containers `dtp-sql` and `dtp-smtp`; it checks them and their local
@@ -105,15 +130,18 @@ The test Server binds to port `19000`, not `9000`.
 .\scripts\run-local.ps1
 ```
 
-Script: [`scripts/run-local.ps1`](scripts/run-local.ps1).
+📜 Script: [`scripts/run-local.ps1`](scripts/run-local.ps1).
 
 Keep that PowerShell window open while testing and stop the server with
 Ctrl+C. Registration mail and OTP messages can be viewed in SMTP4dev at
 `http://localhost:5000`. Never copy the test password, generated certificate,
 or connection string into the repository.
 
-TLS can be disabled **only for isolated GUI testing** with disposable accounts
-and data, never for an Internet test or Release deployment. The normal runner
+> [!CAUTION]
+> TLS can be disabled **only for isolated GUI testing** with disposable accounts
+> and data, never for an Internet test or Release deployment.
+
+The normal runner
 above intentionally keeps TLS enabled. For the plaintext-only GUI alternative,
 first verify the same two local containers and use a dedicated PowerShell
 window; the server must remain loopback-bound and use the test database:
@@ -144,7 +172,7 @@ For this mode only, configure the untracked client `launcher.json` with
 configuration outside the local GUI test. The test runner's TLS-pinned mode
 remains preferred.
 
-### Start the server locally
+### 🖧 Start the server locally
 
 In a PowerShell session with an externally configured database connection and
 certificate:
@@ -153,24 +181,26 @@ certificate:
 dotnet run --project .\UI\DanToPhong.Server\DanToPhong.Server.csproj
 ```
 
-### Start the Launcher
+### 🚀 Start the Launcher
 
 ```powershell
 dotnet run --project .\UI\UI\UI.csproj
 ```
 
-### Run two GUI clients on one machine
+<a id="run-two-gui-clients-on-one-machine"></a>
+
+### 👥 Run two GUI clients on one machine
 
 This is a manual GUI test; the console evidence in
 [docs/evidence/README.md](docs/evidence/README.md) does not verify Launcher or
 Unity rendering and controls.
 
-1. Follow [Local test](#local-test) and run `.\scripts\run-local.ps1` in its
+1. 🧪 Follow [Local test](#local-test) and run `.\scripts\run-local.ps1` in its
    own PowerShell window. The TLS-pinned test server uses loopback port `19000`
    and directs OTP mail only to smtp4dev on port `2525`. If you use the
    plaintext-only GUI alternative instead, follow its explicit environment
    setup and keep the server bound to `127.0.0.1`.
-2. Publish the Launcher as described below and copy
+2. 📦 Publish the Launcher as described below and copy
    `deploy\client\launcher.json.example` to `LauncherRelease\launcher.json`.
    Set `host` to `localhost`, `port` to `19000`, and `udpPort` to `9000`.
    Set `gameDirectory` to the folder containing `DanToPhong.exe` (normally
@@ -179,21 +209,25 @@ Unity rendering and controls.
    For the isolated plaintext GUI alternative only, set `useTls` to `false`
    and omit the pin. Do not copy the temporary server certificate into the
    repository.
-3. Place the Unity player at `LauncherRelease\Game\DanToPhong.exe`, then start
+3. 🔑 Place the Unity player at `LauncherRelease\Game\DanToPhong.exe`, then start
    the Launcher executable twice.
    Sign in with two different disposable test accounts. The Launcher hides
    while its Unity game is running and returns when that game exits.
-4. In the first client, open Rooms and choose Create Room. In the second,
+4. 🏁 In the first client, open Rooms and choose Create Room. In the second,
    refresh/open the room list and choose the host's room to join. Observe both
    Unity windows and the server output; do not treat a successful launch as
    proof that game state is synchronized. Use the GUI checklist in
    [docs/morning-checklist.md](docs/morning-checklist.md) to record results.
-5. Close both Unity clients, then stop the server with Ctrl+C in the server
+5. 🛑 Close both Unity clients, then stop the server with Ctrl+C in the server
    window. Do not stop a listener you did not start.
 
-## Build and run
+---
 
-### Publish the Windows Launcher
+<a id="build-and-run"></a>
+
+## 🔨 Build and run
+
+### 📤 Publish the Windows Launcher
 
 ```powershell
 dotnet publish .\UI\UI\UI.csproj -c Release -r win-x64 --self-contained false -o .\LauncherRelease
@@ -204,7 +238,7 @@ Set the endpoint, pin, and `gameDirectory` in the untracked
 `LauncherRelease\launcher.json`. A framework-dependent build
 requires the matching .NET Desktop Runtime on the client PC.
 
-### Package a friend-ready Windows build
+### 🎁 Package a friend-ready Windows build
 
 The package builder self-contains the Launcher, includes the Unity Windows x64
 player, and writes a pinned `launcher.json` with `gameDirectory: "Game"`. It
@@ -235,7 +269,7 @@ runs directly in the Editor, endpoint and TLS pin settings can be read from
 `Assets/StreamingAssets/launcher.json`; explicit launch arguments take
 precedence. That Editor fallback is for development only.
 
-### Build Unity
+### 🎮 Build Unity
 
 Build from the Unity Editor using the scenes in
 `ProjectSettings/EditorBuildSettings.asset`. Build output belongs outside the
@@ -243,7 +277,7 @@ tracked source tree or in ignored build directories. Run two independent
 instances only for a test environment with a configured server and separate
 test accounts.
 
-### Protocol and SMTP smoke tests
+### 🔬 Protocol and SMTP smoke tests
 
 ```powershell
 dotnet run --project .\UI\DanToPhong.Protocol.Smoke\DanToPhong.Protocol.Smoke.csproj -c Release
@@ -268,10 +302,17 @@ client-to-server protocol.
 `RedactSecrets` covers authentication secrets only, not message content; the
 logger must not be used with real OTP or personal data.
 
-## AWS deployment notes
+---
 
-AWS resources may incur charges. Do not start/stop resources, change network
-rules, or allocate/move an Elastic IP without explicit owner approval. Before
+<a id="aws-deployment-notes"></a>
+
+## ☁️ AWS deployment notes
+
+> [!IMPORTANT]
+> 💰 AWS resources may incur charges. Do not start/stop resources, change network
+> rules, or allocate/move an Elastic IP without explicit owner approval.
+
+Before
 an approved test, verify current EC2, RDS, EIP and Security Group state using
 read-only AWS CLI queries with the account's configured profile and region.
 Preserve any Elastic IP associated with the RDS network interface. If the
@@ -294,7 +335,11 @@ The [demo runbook](docs/demo-runbook.md) documents setup, test and shutdown
 steps; it is not evidence that AWS was accessed or deployed. This repository's
 local test evidence does not establish an Internet deployment.
 
-## SMTP and OTP
+---
+
+<a id="smtp-and-otp"></a>
+
+## 📧 SMTP and OTP
 
 The server supports implicit TLS on SMTP port 465 and STARTTLS on port 587.
 Runtime variables include `DANTOPHONG_SMTP_HOST`, `DANTOPHONG_SMTP_PORT`,
@@ -302,17 +347,20 @@ Runtime variables include `DANTOPHONG_SMTP_HOST`, `DANTOPHONG_SMTP_PORT`,
 attempt limits and resend cooldown are enforced server-side. SMTP credentials
 must remain outside this repository.
 
-## Security and verification
+---
 
-- Never commit database credentials, SMTP App Passwords, tokens, private keys,
+<a id="security-and-verification"></a>
+
+## 🔐 Security and verification
+
+- 🚫 Never commit database credentials, SMTP App Passwords, tokens, private keys,
   certificates, runtime secret files or real user data.
-- For Internet use, enable TLS and pin the self-signed server certificate's
+- 📌 For Internet use, enable TLS and pin the self-signed server certificate's
   SHA-256 thumbprint in client `launcher.json`; make sure its SAN matches the
   configured hostname. Do not disable certificate validation.
-- Test SMTP, database access, TLS fail-closed behavior, reconnects, and two
+- ✅ Test SMTP, database access, TLS fail-closed behavior, reconnects, and two
   clients across independent networks before any real-account use.
-- Record only observed test results. Sanitize screenshots/logs before saving
+- 📸 Record only observed test results. Sanitize screenshots/logs before saving
   them under `docs/evidence/`; never fabricate evidence.
-- The project is not yet demonstrated as release-ready multiplayer software;
+- ⚠️ The project is not yet demonstrated as release-ready multiplayer software;
   consult the requirements checklist for incomplete gameplay/server work.
-
