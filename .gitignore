@@ -55,3 +55,20 @@
 # Only project-owned scenes are versioned; imported demos stay out of this project.
 artifacts/
 LauncherPublish/
+
+# OS and editor backup files
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+*~
+*.swp
+*.swo
