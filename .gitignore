@@ -102,3 +102,12 @@ $RECYCLE.BIN/
 sysinfo.txt
 *.apk
 *.aab
+
+# .NET test results and package artifacts
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+*.nupkg
+*.snupkg
+project.lock.json
