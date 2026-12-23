@@ -142,3 +142,8 @@ override.tf.json
 *_override.tf.json
 .terraformrc
 terraform.rc
+
+# Additional local secret config files
+secrets.json
+appsettings.*.local.json
+launcher.local.json
