@@ -86,3 +86,19 @@ $RECYCLE.BIN/
 *.DotSettings.user
 *.userosscache
 *.sln.docstates
+
+# Additional Unity generated and debug files
+/[Rr]ecordings/
+/[Aa]ssets/AssetStoreTools*
+/[Aa]ssets/Plugins/Editor/JetBrains*
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+*.svd
+/*.pdb
+*.mdb
+*.opendb
+*.VC.db
+sysinfo.txt
+*.apk
+*.aab
