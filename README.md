@@ -385,6 +385,10 @@ must remain outside this repository.
 
 ## 🔐 Security and verification
 
+<p align="center">
+<img width="1440" height="810" alt="08" src="https://github.com/user-attachments/assets/f3db4b60-6edc-48f4-97aa-d68bbb6b2389" />
+</p>
+
 - 🚫 Never commit database credentials, SMTP App Passwords, tokens, private keys,
   certificates, runtime secret files or real user data.
 - 📌 For Internet use, enable TLS and pin the self-signed server certificate's
