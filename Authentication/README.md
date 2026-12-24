@@ -36,3 +36,7 @@ and user interaction.
 - Integrate TCP/TLS communication with the Game Server.
 - Implement email OTP verification.
 - Connect account authentication and session management.
+
+> [!NOTE]
+> This module currently supports UI and client-side validation.
+> Backend integration is still in development.
