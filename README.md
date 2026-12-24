@@ -203,6 +203,10 @@ dotnet run --project .\UI\UI\UI.csproj
 
 ### 👥 Run two GUI clients on one machine
 
+<p align="center">
+<img width="1440" height="810" alt="04" src="https://github.com/user-attachments/assets/2a4a3cc7-9133-4105-8a14-b6949d48012c" />
+</p>
+
 This is a manual GUI test; the console evidence in
 [docs/evidence/README.md](docs/evidence/README.md) does not verify Launcher or
 Unity rendering and controls.
