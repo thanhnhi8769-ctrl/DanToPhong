@@ -6,3 +6,12 @@ The Authentication module provides a Unity-based user interface
 for account management in the Dân Tổ Phóng multiplayer racing game.
 It focuses on screen navigation, client-side input validation
 and user interaction.
+
+## ✨ Features
+
+- 🔑 **Login:** Username and password validation.
+- 📝 **Register:** Username, email, password and confirmation validation.
+- 📧 **Forgot Password:** Email validation for password recovery.
+- 🔄 **Reset Password:** Six-digit OTP format and new password validation.
+- 👁️ **Password Visibility:** Show or hide passwords.
+- 🔊 **Sound Settings:** Manage and save audio preferences.
