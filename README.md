@@ -47,16 +47,17 @@ flowchart LR
 ```
 
 - 🏍️ **Unity Solo:** local physics
-- 🌐 **Unity multiplayer:** TCP/TLS 9000 for authentication,
-  reliable events and game snapshots + UDP 9000 for real-time
-  vehicle state synchronization.
+- 🌐 **Unity multiplayer:** TCP/TLS 9000 for authentication, reliable events and game snapshots + UDP 9000 for real-time vehicle state synchronization.
 
-The TCP framing is a 4-byte big-endian length followed by UTF-8 JSON. The
-Launcher/server protocol supports account, OTP and application data. A partial
-room/gameplay path implements room membership, 20 Hz UDP movement input with
-session/IP and sequence checks, simplified server-side kinematics, configured
-checkpoint/finish gate checks, and an authenticated TCP/TLS stream for ordered
-events and nominal 20 Hz snapshots.
+The TCP framing is a 4-byte big-endian length followed by UTF-8 JSON.
+The Launcher/server protocol supports account authentication,
+OTP verification and application data.
+
+The multiplayer gameplay path supports room membership,
+UDP vehicle state updates targeting 20 Hz with session ID,
+source IP and sequence number validation, server-side checkpoint
+and finish-gate checks, and an authenticated TCP/TLS stream
+for ordered events and game snapshots.
 
 > [!WARNING]
 > UDP is not encrypted and has no independent
