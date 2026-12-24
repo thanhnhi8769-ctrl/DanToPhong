@@ -40,3 +40,8 @@ and user interaction.
 > [!NOTE]
 > This module currently supports UI and client-side validation.
 > Backend integration is still in development.
+
+---
+<div align="center">
+Dân Tổ Phóng | NT106 – Introduction to Network Programming
+</div>
