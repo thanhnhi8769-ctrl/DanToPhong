@@ -23,7 +23,9 @@ Unity scooter-racing game with a WinForms C# Launcher, a C# TCP service on port 
 
 ---
 
+<p align="center">
 <a id="architecture-and-current-limits"></a>
+</p>
 
 ## 🏗️ Architecture and current limits
 
@@ -306,7 +308,9 @@ logger must not be used with real OTP or personal data.
 
 <a id="aws-deployment-notes"></a>
 
+<p align="center">
 ## ☁️ AWS deployment notes
+</p>
 
 <img width="1440" height="810" alt="26_Terraform" src="https://github.com/user-attachments/assets/fdf87e16-f879-40b4-9e28-cfbff4ce4264" />
 
