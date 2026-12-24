@@ -333,7 +333,7 @@ logger must not be used with real OTP or personal data.
 ## ☁️ AWS deployment notes
 
 <p align="center">
-
+<img width="1440" height="810" alt="06" src="https://github.com/user-attachments/assets/3acae3d6-cd74-4372-a9b5-32c6e4c2b68b" />
 </p>
 
 > [!IMPORTANT]
