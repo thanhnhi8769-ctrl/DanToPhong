@@ -1,0 +1,82 @@
+<mxfile host="app.diagrams.net" version="24.7.0">
+  <diagram id="fig-2-3" name="Fig 2.3 - UDP Packet Layout">
+    <mxGraphModel dx="1100" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1040" pageHeight="460">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="title" value="Hình 2.3 — Bố cục byte gói UDP STATE (28 B) &amp; PEER_STATE (33 B) — Little-endian" style="text;html=1;fontSize=15;fontStyle=1;align=center;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="960" height="35" as="geometry"/>
+        </mxCell>
+        <mxCell id="sLabel" value="STATE (Client -&gt; Server, 28 bytes)" style="text;html=1;fontSize=13;fontStyle=1;align=left;" vertex="1" parent="1">
+          <mxGeometry x="40" y="75" width="320" height="24" as="geometry"/>
+        </mxCell>
+        <mxCell id="sType" value="Type&#xa;1B&#xa;[0]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="105" width="60" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sSid" value="Session ID&#xa;4B (uint32)&#xa;[1..4]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="100" y="105" width="110" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sSeq" value="Sequence&#xa;2B (uint16)&#xa;[5..6]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="210" y="105" width="95" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sX" value="Pos X&#xa;4B float32&#xa;[7..10]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="305" y="105" width="95" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sY" value="Pos Y&#xa;4B float32&#xa;[11..14]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="400" y="105" width="95" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sZ" value="Pos Z&#xa;4B float32&#xa;[15..18]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="495" y="105" width="95" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sRot" value="Rot Y / Yaw&#xa;4B float32&#xa;[19..22]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="590" y="105" width="95" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sSpd" value="Speed&#xa;4B float32&#xa;[23..26]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="685" y="105" width="95" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="sElim" value="Elim&#xa;1B&#xa;[27]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="780" y="105" width="60" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pLabel" value="PEER_STATE (Server -&gt; Client cùng phòng, 33 bytes)" style="text;html=1;fontSize=13;fontStyle=1;align=left;" vertex="1" parent="1">
+          <mxGeometry x="40" y="215" width="420" height="24" as="geometry"/>
+        </mxCell>
+        <mxCell id="pType" value="Type&#xa;1B&#xa;[0]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="245" width="55" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pSid" value="Session ID&#xa;4B (uint32)&#xa;[1..4]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="95" y="245" width="100" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pSeq" value="Sequence&#xa;2B (uint16)&#xa;[5..6]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="195" y="245" width="90" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pSlot" value="Slot&#xa;1B&#xa;[7]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="285" y="245" width="55" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pX" value="Pos X&#xa;4B&#xa;[8..11]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="340" y="245" width="85" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pY" value="Pos Y&#xa;4B&#xa;[12..15]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="425" y="245" width="85" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pZ" value="Pos Z&#xa;4B&#xa;[16..19]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="510" y="245" width="85" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pRot" value="Rot Y&#xa;4B&#xa;[20..23]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="595" y="245" width="85" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pSpd" value="Speed&#xa;4B&#xa;[24..27]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="680" y="245" width="85" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pElim" value="Elim&#xa;1B&#xa;[28]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="765" y="245" width="55" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="pTs" value="Server Timestamp&#xa;4B&#xa;[29..32]" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="820" y="245" width="130" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend" value="Ghi chú: HELLO = 7B (header chung), HELLO_ACK = 7B (header chung). Màu xanh dương = Header chung 7B. Không gồm UDP/IP header và chưa có HMAC." style="text;html=1;fontSize=11;fontStyle=2;align=center;" vertex="1" parent="1">
+          <mxGeometry x="40" y="345" width="910" height="30" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
