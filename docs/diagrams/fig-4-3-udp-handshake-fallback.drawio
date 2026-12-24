@@ -1,0 +1,40 @@
+<mxfile host="app.diagrams.net" version="24.7.0">
+  <diagram id="fig-4-3" name="Fig 4.3 - UDP Handshake and TCP Fallback">
+    <mxGraphModel dx="1000" dy="650" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="920" pageHeight="540">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="title" value="Hình 4.3 — Quy trình UDP Handshake (HELLO / HELLO_ACK) &amp; TCP Fallback" style="text;html=1;fontSize=15;fontStyle=1;align=center;" vertex="1" parent="1">
+          <mxGeometry x="80" y="20" width="760" height="35" as="geometry"/>
+        </mxCell>
+        <mxCell id="n1" value="Unity Client vào phòng&#xa;(đã nhận UDP Session ID qua TCP)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="310" y="75" width="300" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="n2" value="Gửi UDP HELLO (7 bytes) tới Port 9000&#xa;Lặp lại mỗi 200 ms" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="310" y="165" width="300" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="d1" value="Nhận HELLO_ACK&#xa;trong 3 giây?" style="rhombus;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="360" y="260" width="200" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="nUdp" value="Kênh UDP sẵn sàng&#xa;Gửi STATE (28B, 15–20 Hz)&#xa;Nhận PEER_STATE (33B)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="70" y="400" width="290" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="nTcp" value="TCP Fallback&#xa;Gửi GAME_STATE qua TCP/TLS 9000&#xa;(tăng độ trễ nhẹ nhưng giữ phiên đua)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=12;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="560" y="400" width="290" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="n1" target="n2" style="endArrow=block;html=1;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="n2" target="d1" style="endArrow=block;html=1;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="eYes" value="Có" edge="1" parent="1" source="d1" target="nUdp" style="endArrow=block;html=1;edgeStyle=orthogonalEdgeStyle;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="eNo" value="Timeout 3s" edge="1" parent="1" source="d1" target="nTcp" style="endArrow=block;html=1;edgeStyle=orthogonalEdgeStyle;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
