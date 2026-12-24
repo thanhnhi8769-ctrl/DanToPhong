@@ -30,3 +30,9 @@ and user interaction.
 1. Open the `Authentication` folder using Unity Hub.
 2. Open `Assets/Scenes/Authentication.unity`.
 3. Press **Play** to test the authentication interface.
+
+## 🚀 Future Development
+
+- Integrate TCP/TLS communication with the Game Server.
+- Implement email OTP verification.
+- Connect account authentication and session management.
