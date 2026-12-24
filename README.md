@@ -71,12 +71,14 @@ events and nominal 20 Hz snapshots.
 > [docs/protocol.md](docs/protocol.md) and
 > [docs/requirements-checklist.md](docs/requirements-checklist.md).
 
-The network stack is team-developed: TCP framing is 4-byte big-endian length
-plus UTF-8 JSON on port 9000 with TLS pinning; signed UDP movement datagrams
-use port 9000. UDP is not used for authentication, OTP, room commands, chat,
-events, or snapshots. The server authenticates and sequences datagrams but
-does not encrypt their control values; see
-[docs/protocol.md](docs/protocol.md) for wire formats and limitations.
+The network stack is developed by our team. TCP communication uses a 4-byte big-endian length prefix followed by UTF-8 JSON on port 9000, with TLS and certificate pinning.
+
+UDP datagrams on port 9000 are used for real-time vehicle state synchronization. The server validates the UDP Session ID against an authenticated TCP session, checks the source IP address, enforces packet rate limits, and verifies sequence numbers to discard outdated or duplicate packets.
+
+UDP is not used for account authentication, OTP verification, room management, text chat, or reliable game events.
+
+The current UDP implementation does not provide encryption or independent cryptographic message authentication.
+See[docs/protocol.md](docs/protocol.md) or packet formatsand implementation limitations.
 
 🗺️ Diagrams: [architecture](docs/diagrams/architecture.png),
 [application flow](docs/diagrams/application-flow.png),
