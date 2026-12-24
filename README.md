@@ -243,6 +243,10 @@ Unity rendering and controls.
 
 ## 🔨 Build and run
 
+<p align="center">
+<img width="1440" height="810" alt="05" src="https://github.com/user-attachments/assets/c017fe84-0016-4b0c-9e43-36ece44ce240" />
+</p>
+
 ### 📤 Publish the Windows Launcher
 
 ```powershell
