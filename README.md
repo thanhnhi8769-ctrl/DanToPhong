@@ -124,6 +124,10 @@ enabled for isolated testing.
 
 ### 🧪 Local test
 
+<p align="center">
+<img width="1440" height="810" alt="03" src="https://github.com/user-attachments/assets/3900d96c-6cbf-4541-9052-d91022333a10" />
+</p>
+
 Use the test runner for the normal local setup. It requires the already-running
 Docker containers `dtp-sql` and `dtp-smtp`; it checks them and their local
 ports, but does not start, stop, or modify containers. Set
