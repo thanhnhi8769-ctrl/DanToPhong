@@ -15,3 +15,12 @@ and user interaction.
 - 🔄 **Reset Password:** Six-digit OTP format and new password validation.
 - 👁️ **Password Visibility:** Show or hide passwords.
 - 🔊 **Sound Settings:** Manage and save audio preferences.
+
+## 🛠️ Technologies
+
+- Unity 6 (6000.3.29f1)
+- C#
+- Unity UI (uGUI)
+- TextMeshPro
+- Regular Expressions (Regex)
+- PlayerPrefs
