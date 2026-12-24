@@ -24,3 +24,9 @@ and user interaction.
 - TextMeshPro
 - Regular Expressions (Regex)
 - PlayerPrefs
+
+## ⚙️ How to Run
+
+1. Open the `Authentication` folder using Unity Hub.
+2. Open `Assets/Scenes/Authentication.unity`.
+3. Press **Play** to test the authentication interface.
