@@ -47,7 +47,9 @@ flowchart LR
 ```
 
 - 🏍️ **Unity Solo:** local physics
-- 🌐 **Unity multiplayer:** TCP/TLS 9000 for auth/events/snapshots + UDP 9000 for movement input
+- 🌐 **Unity multiplayer:** TCP/TLS 9000 for authentication,
+  reliable events and game snapshots + UDP 9000 for real-time
+  vehicle state synchronization.
 
 The TCP framing is a 4-byte big-endian length followed by UTF-8 JSON. The
 Launcher/server protocol supports account, OTP and application data. A partial
