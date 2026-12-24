@@ -369,6 +369,10 @@ local test evidence does not establish an Internet deployment.
 
 ## 📧 SMTP and OTP
 
+<p align="center">
+<img width="1440" height="810" alt="07" src="https://github.com/user-attachments/assets/0401944f-3f88-43d5-bcab-125de5ecb535" />
+</p>
+
 The server supports implicit TLS on SMTP port 465 and STARTTLS on port 587.
 Runtime variables include `DANTOPHONG_SMTP_HOST`, `DANTOPHONG_SMTP_PORT`,
 `DANTOPHONG_SMTP_USER`, and `DANTOPHONG_SMTP_PASSWORD`. OTP expiration,
