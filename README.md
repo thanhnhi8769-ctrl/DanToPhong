@@ -317,7 +317,7 @@ logger must not be used with real OTP or personal data.
 ## ☁️ AWS deployment notes
 
 <p align="center">
-<img width="1440" height="810" alt="26_Terraform" src="https://github.com/user-attachments/assets/fdf87e16-f879-40b4-9e28-cfbff4ce4264" />
+
 </p>
 
 > [!IMPORTANT]
