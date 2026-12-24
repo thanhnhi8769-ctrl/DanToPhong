@@ -78,6 +78,7 @@ UDP datagrams on port 9000 are used for real-time vehicle state synchronization.
 UDP is not used for account authentication, OTP verification, room management, text chat, or reliable game events.
 
 The current UDP implementation does not provide encryption or independent cryptographic message authentication.
+
 See[docs/protocol.md](docs/protocol.md) or packet formatsand implementation limitations.
 
 🗺️ Diagrams: [architecture](docs/diagrams/architecture.png),
