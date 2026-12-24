@@ -1,7 +1,7 @@
 # Ghi chú bảo mật mạng
 
 <p align="center">
-<img width="1440" height="810" alt="08" src="https://github.com/user-attachments/assets/93ca7792-8478-49d9-a51a-b0436a536dd9" />
+<img width="1440" height="810" alt="08a" src="https://github.com/user-attachments/assets/2cde4e49-317f-4feb-87a4-50dca2146acb" />
 </p>
 
 ## Kết quả rà soát code
