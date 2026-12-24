@@ -4,10 +4,11 @@ Tài liệu ghi nhận các mốc phát triển, kiểm thử và hoàn thiện 
 
 ## [Unreleased]
 ### Added
+- Hoàn tất 4 sơ đồ `.drawio` **Cần có** còn lại của Phụ lục A tại `docs/diagrams/`: `fig-2-4-sequence-client-server.drawio`, `fig-3-4-sequence-auth-otp-token.drawio`, `fig-4-1-udp-sync-flow.drawio`, `fig-6-4-multiplayer-messages.drawio`.
 - `.editorconfig` chuẩn hóa encoding UTF-8, indentation và line endings cho C#, JSON/YAML, script và Markdown.
 - `.github/PULL_REQUEST_TEMPLATE.md` và `.github/ISSUE_TEMPLATE/` (`bug_report.md`, `feature_request.md`).
 - Bộ tài liệu rà soát & vấn đáp trong `docs/`: `report-sync-audit.md`, `protocol-quickref.md`, `security-quickref.md`, `qa-checklist.md`, `defense-faq.md`, `aws-runbook-notes.md`.
-- Bổ sung 3 sơ đồ draw.io cho Phụ lục A tại `docs/diagrams/` (`fig-2-2`, `fig-2-3`, `fig-4-3`) cùng mục lục `docs/diagrams/README.md` (liệt kê cả 4 sơ đồ đã có sẵn: `application-flow`, `architecture`, `gui-wireframe`, `user-stories`).
+- Bộ 3 sơ đồ draw.io đầu tiên (`fig-2-2`, `fig-2-3`, `fig-4-3`) cùng mục lục `docs/diagrams/README.md` (liệt kê cả 4 sơ đồ đã có sẵn: `application-flow`, `architecture`, `gui-wireframe`, `user-stories`).
 
 ## [2026-12-23] — Repo Hygiene & Báo cáo
 ### Changed
