@@ -299,6 +299,10 @@ test accounts.
 
 ### 🔬 Protocol and SMTP smoke tests
 
+<p align="center">
+<img width="1440" height="810" alt="05a" src="https://github.com/user-attachments/assets/47915d38-3994-4542-b580-f4bc39909513" />
+</p>
+
 ```powershell
 dotnet run --project .\UI\DanToPhong.Protocol.Smoke\DanToPhong.Protocol.Smoke.csproj -c Release
 ```
