@@ -1,5 +1,9 @@
 # Ghi chú bảo mật mạng
 
+<p align="center">
+<img width="1440" height="810" alt="08" src="https://github.com/user-attachments/assets/93ca7792-8478-49d9-a51a-b0436a536dd9" />
+</p>
+
 ## Kết quả rà soát code
 
 - TCP Server và client dùng frame JSON UTF-8 có length-prefix 4 byte big-endian;
