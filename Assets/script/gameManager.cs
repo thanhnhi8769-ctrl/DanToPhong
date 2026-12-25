@@ -2440,7 +2440,7 @@ public class GameManager : MonoBehaviour
         if (!daBatDauDua || ketThucGame || winGame || daBiLoai || DangTrongThoiGianBaoVe()) return;
         if (Time.time < thoiGianCoTheBiTruNuoc) return;
 
-        thoiGianCoTheBiTruNuoc = Time.time + 1.5f;
+        thoiGianCoTheBiTruNuoc = Time.time + 0f;
         thoiGianChoPhepVeDich = Mathf.Max(0f, thoiGianChoPhepVeDich - thoiGianTruKhiChamNuoc);
 
         HienPopupThoiGian($"-{Mathf.RoundToInt(thoiGianTruKhiChamNuoc)}s", new Color(1f, 0.35f, 0.35f));
